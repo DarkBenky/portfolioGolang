@@ -817,6 +817,19 @@ def main():
                       f"{precision:6.3f} {recall:6.3f} {f1:6.3f} {category_hit:5.2f} "
                       f"{exact_matches:5} {near_matches:4} {total_tokens:8} "
                       f"{duration:5.0f}s {model_ms / 1000:5.0f}s {tool_ms / 1000:5.0f}s {exit_code:4}")
+
+            last_run = rows[-1][1]
+            breakdown = connection.execute(
+                "SELECT category, golden, reported, matched FROM categories WHERE run_id = ?"
+                " AND golden > 0 ORDER BY golden - matched DESC, golden DESC LIMIT 10", (last_run,)
+            ).fetchall()
+            if breakdown:
+                print(f"\nrun {last_run} by category (worst recall first)")
+                print("category             golden  found  reported  recall")
+                for category, golden_count, reported_count, matched_count in breakdown:
+                    recall = matched_count / golden_count if golden_count else 0.0
+                    print(f"{category:20} {golden_count:6} {matched_count:6} "
+                          f"{reported_count:9} {recall:7.2f}")
         return 0 if failures == 0 else 1
     finally:
         connection.close()
