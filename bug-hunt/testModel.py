@@ -460,6 +460,7 @@ def session_stats(dsh_home):
         first_response = 0
         step_starts = {}
         tool_starts = {}
+        step_tool_ms = {}
         for line in text.splitlines():
             try:
                 record = json.loads(line)
@@ -468,23 +469,30 @@ def session_stats(dsh_home):
             kind = record.get("type")
             when = record.get("time") or 0
             data = record.get("data") or {}
+            key = (data.get("turn"), data.get("step"))
             if kind == "turn/start":
                 turn_start = turn_start or when
             elif kind == "step/start":
                 stats["steps"] += 1
-                step_starts[(data.get("turn"), data.get("step"))] = when
+                step_starts[key] = when
             elif kind == "step/end":
-                start = step_starts.get((data.get("turn"), data.get("step")))
+                start = step_starts.get(key)
                 if start and when > start:
-                    stats["model_time_ms"] += when - start
+                    busy = when - start
+                    # Tools can run in parallel, so their durations are subtracted
+                    # per step and clamped there; a global subtraction would go
+                    # negative and hide the model time entirely.
+                    stats["model_time_ms"] += max(busy - step_tool_ms.get(key, 0), 0)
             elif kind == "tool/call":
                 stats["tool_calls"] += 1
-                tool_starts[data.get("callId")] = when
+                tool_starts[data.get("callId")] = (when, key)
             elif kind == "tool/result":
                 call_id = (data.get("message") or {}).get("toolCallId") or data.get("toolCallId")
-                start = tool_starts.get(call_id)
-                if start and when > start:
-                    stats["tool_time_ms"] += when - start
+                entry = tool_starts.get(call_id)
+                if entry and when > entry[0]:
+                    delta = when - entry[0]
+                    stats["tool_time_ms"] += delta
+                    step_tool_ms[entry[1]] = step_tool_ms.get(entry[1], 0) + delta
             elif kind == "assistant/message":
                 usage = data.get("usage")
                 if isinstance(usage, dict):
@@ -497,7 +505,6 @@ def session_stats(dsh_home):
                     first_response = when - turn_start
         stats["first_response_ms"] = max(stats["first_response_ms"], first_response)
 
-    stats["model_time_ms"] = max(stats["model_time_ms"] - stats["tool_time_ms"], 0)
     stats["analytics_ok"] = 1 if stats["llm_calls"] else 0
     return stats
 
