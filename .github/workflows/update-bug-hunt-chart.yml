@@ -1,0 +1,26 @@
+name: update-bug-hunt-chart
+
+on:
+  push:
+    paths:
+      - bug-hunt/results.db
+
+permissions:
+  contents: write
+
+jobs:
+  chart:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install matplotlib
+      - run: python cicd/makeCharts.py
+      - run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41808602+github-actions[bot]@users.noreply.github.com"
+          git add bug-hunt/charts/results.png README.md
+          git diff --cached --quiet || git commit -m "Update bug hunt chart [skip ci]"
+          git push
