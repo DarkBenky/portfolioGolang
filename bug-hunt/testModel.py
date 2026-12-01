@@ -9,12 +9,14 @@
 
 Each model gets a fresh source copy and its own dsh session. The session runs
 inside a bubblewrap jail where the real repository is masked: no git history, no
-answer key, no previous results. Results land in bug-hunt/results.db, which is
-deleted before the first run unless --append is given. A model that reports 503
-while it loads is waited for instead of failing the run.
+answer key, no previous results. Results accumulate in bug-hunt/results.db, which
+is only deleted when --fresh is given. A model that reports 503 while it loads is
+waited for instead of failing the run.
 """
 
 import argparse
+import atexit
+import fcntl
 import json
 import os
 import re
@@ -608,6 +610,27 @@ def preflight(model, wait_seconds, interval=5.0):
         time.sleep(max(interval - (time.monotonic() - attempt_started), 1.0))
 
 
+def acquire_run_lock(path):
+    """Refuse to start while another run owns results.db.
+
+    flock is released by the kernel when the process dies, so a killed run does
+    not leave a lock behind.
+    """
+    handle = open(Path(str(path) + ".lock"), "a+", encoding="utf-8")
+    try:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        handle.seek(0)
+        holder = handle.read().strip() or "unknown"
+        handle.close()
+        raise SystemExit(f"{path} is already in use ({holder}); let that run finish")
+    handle.seek(0)
+    handle.truncate()
+    handle.write(f"pid {os.getpid()} since {now_iso()}")
+    handle.flush()
+    atexit.register(handle.close)
+
+
 def open_results(path, append):
     """Create (or reset) the results database and close it immediately.
 
@@ -895,7 +918,7 @@ def parse_args():
     parser.add_argument("--line-tolerance", type=int, default=0, help="extra lines allowed when matching")
     parser.add_argument("--runs", type=int, default=1, help="sessions per model")
     parser.add_argument("--task", help="override the task text")
-    parser.add_argument("--append", action="store_true", help="keep existing results.db instead of deleting it")
+    parser.add_argument("--fresh", action="store_true", help="delete results.db before running")
     parser.add_argument("--clean", action="store_true", help="delete each sandbox after scoring")
     parser.add_argument("--no-jail", action="store_true", help="run without bubblewrap (weaker isolation)")
     parser.add_argument("--smoke", action="store_true", help="verify model wiring with a trivial task")
@@ -955,9 +978,10 @@ def main():
             run_one(args.results, args, model, golden, key_sha, 1, dsh, use_jail)
         return 0
 
-    open_results(args.results, args.append)
-    print(f"results: {args.results} (fresh)" if not args.append
-          else f"results: {args.results} (append)")
+    acquire_run_lock(args.results)
+    open_results(args.results, not args.fresh)
+    print(f"results: {args.results} (fresh)" if args.fresh
+          else f"results: {args.results} (keeping existing rows)")
 
     if args.score:
         score_file(args.results, args, args.score, golden, key_sha)
