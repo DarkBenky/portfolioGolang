@@ -35,7 +35,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 BUG_HUNT = REPO_ROOT / "bug-hunt"
 DEFAULT_KEY = BUG_HUNT / "solution" / "solution.txt"
 DEFAULT_RESULTS = BUG_HUNT / "results.db"
-DEFAULT_RUNS = BUG_HUNT / ".runs"
+DEFAULT_RUNS = Path.home() / ".cache" / "portfolio-bug-hunt" / "runs"
 
 BASH_TIMEOUT_MS = 1800000
 PREFLIGHT_TIMEOUT_S = 300
@@ -281,18 +281,25 @@ def build_ignore():
     return ignore
 
 
-def prepare_sandbox(sandbox):
-    shutil.copytree(REPO_ROOT, sandbox, ignore=build_ignore(),
+def prepare_sandbox(run_dir):
+    """Create workspace/src (the audited copy) and workspace/state (harness files)."""
+    workspace = run_dir / "workspace"
+    src = workspace / "src"
+    state = workspace / "state"
+    if run_dir.exists():
+        shutil.rmtree(run_dir)
+    src.mkdir(parents=True)
+    shutil.copytree(REPO_ROOT, src, dirs_exist_ok=True, ignore=build_ignore(),
                     symlinks=False, ignore_dangling_symlinks=True)
-    solution = sandbox / "bug-hunt" / "solution"
+    solution = src / "bug-hunt" / "solution"
     solution.mkdir(parents=True, exist_ok=True)
-    for name in ("solution.txt",):
-        stale = solution / name
-        if stale.exists():
-            stale.unlink()
-    for name in (".home", ".dsh", ".tmp", ".cache"):
-        (sandbox / name).mkdir(parents=True, exist_ok=True)
-    (sandbox / "bug-hunt" / ".runs").mkdir(parents=True, exist_ok=True)
+    stale = solution / "solution.txt"
+    if stale.exists():
+        stale.unlink()
+    (src / "bug-hunt" / ".runs").mkdir(parents=True, exist_ok=True)
+    for name in ("home", "dsh", "tmp", "cache"):
+        (state / name).mkdir(parents=True, exist_ok=True)
+    return src, state
 
 
 def write_overlay(path, model):
@@ -344,17 +351,17 @@ def go_module_cache():
     return result.stdout.strip()
 
 
-def child_env(sandbox, parent_runs):
+def child_env(state, parent_runs):
     env = {
         "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
         "LANG": os.environ.get("LANG", "C.UTF-8"),
         "TERM": "dumb",
         "NO_COLOR": "1",
-        "HOME": str(sandbox / ".home"),
-        "DSH_HOME": str(sandbox / ".dsh"),
-        "TMPDIR": str(sandbox / ".tmp"),
-        "GOCACHE": str(sandbox / ".cache" / "go-build"),
-        "GOTMPDIR": str(sandbox / ".tmp"),
+        "HOME": str(state / "home"),
+        "DSH_HOME": str(state / "dsh"),
+        "TMPDIR": str(state / "tmp"),
+        "GOCACHE": str(state / "cache" / "go-build"),
+        "GOTMPDIR": str(state / "tmp"),
         "GIT_CEILING_DIRECTORIES": str(parent_runs),
         "GIT_CONFIG_GLOBAL": os.devnull,
         "GIT_CONFIG_SYSTEM": os.devnull,
@@ -379,7 +386,14 @@ def jail_available():
     return probe.returncode == 0
 
 
-def dsh_command(dsh, sandbox, overlay, task, use_jail, parent_runs):
+def dsh_command(dsh, sandbox, overlay, task, use_jail, state):
+    """Jail the session with the sandbox mounted at the real repo path.
+
+    Mounting it at REPO_ROOT keeps every absolute path the model writes resolvable,
+    while the real checkout, its .git, the answer key and previous runs stay hidden.
+    Run state lives outside the repository and is bound back in so dsh can write
+    sessions while the workspace stays isolated.
+    """
     inner = [dsh, "--profile", "headless", "--patch", str(overlay), task]
     if not use_jail:
         return inner
@@ -389,12 +403,11 @@ def dsh_command(dsh, sandbox, overlay, task, use_jail, parent_runs):
         "--dev", "/dev",
         "--proc", "/proc",
         "--tmpfs", "/tmp",
-        "--tmpfs", str(REPO_ROOT),
-        "--tmpfs", str(parent_runs),
-        "--bind", str(sandbox), str(sandbox),
+        "--bind", str(sandbox), str(REPO_ROOT),
+        "--bind", str(state), str(state),
         "--unshare-pid",
         "--die-with-parent",
-        "--chdir", str(sandbox),
+        "--chdir", str(REPO_ROOT),
     ] + inner
 
 
@@ -417,14 +430,13 @@ def run_process(command, cwd, env, timeout):
     return process.returncode, stdout or "", stderr or "", timed_out, time.monotonic() - started
 
 
-def session_stats(sandbox):
+def session_stats(dsh_home):
     """Aggregate provider token usage and step timings from the dsh session logs."""
     stats = {
         "llm_calls": 0, "steps": 0, "tool_calls": 0,
         "input_tokens": 0, "output_tokens": 0, "cached_tokens": 0, "total_tokens": 0,
         "model_time_ms": 0, "tool_time_ms": 0, "first_response_ms": 0, "analytics_ok": 0,
     }
-    dsh_home = sandbox / ".dsh"
     if not dsh_home.is_dir():
         return stats
     zstd = shutil.which("zstd")
@@ -529,55 +541,89 @@ def preflight(model, wait_seconds, interval=5.0):
 
 
 def open_results(path, append):
+    """Create (or reset) the results database and close it immediately.
+
+    No connection is kept across a session: those last for up to hours, and a handle
+    held that long turns any external churn of the file into SQLITE_READONLY.
+    """
     if not append:
-        for suffix in ("", "-wal", "-shm"):
+        for suffix in ("", "-wal", "-shm", "-journal"):
             candidate = Path(str(path) + suffix)
             if candidate.exists():
                 candidate.unlink()
     connection = sqlite3.connect(path)
-    existing = {row[1] for row in connection.execute("PRAGMA table_info(findings)")}
-    if existing and "match_kind" not in existing:
-        for table in ("categories", "findings", "runs"):
-            connection.execute(f"DROP TABLE IF EXISTS {table}")
-        print("results: older schema detected, tables recreated")
-    connection.executescript(SCHEMA)
-    connection.commit()
-    return connection
+    try:
+        existing = {row[1] for row in connection.execute("PRAGMA table_info(findings)")}
+        if existing and "match_kind" not in existing:
+            for table in ("categories", "findings", "runs"):
+                connection.execute(f"DROP TABLE IF EXISTS {table}")
+            print("results: older schema detected, tables recreated")
+        connection.executescript(SCHEMA)
+        connection.commit()
+    finally:
+        connection.close()
 
 
-def insert_run(connection, run, golden):
+def connect_results(path, attempts=6):
+    for attempt in range(1, attempts + 1):
+        try:
+            connection = sqlite3.connect(path, timeout=15)
+            connection.execute("PRAGMA busy_timeout = 15000")
+            return connection
+        except sqlite3.Error:
+            if attempt == attempts:
+                raise
+            time.sleep(attempt)
+    raise RuntimeError("unreachable")
+
+
+def insert_run(path, run, golden):
     findings = run.pop("_findings")
     columns = ", ".join(run.keys())
     placeholders = ", ".join("?" for _ in run)
-    cursor = connection.execute(f"INSERT INTO runs ({columns}) VALUES ({placeholders})", list(run.values()))
-    run_id = cursor.lastrowid
-    connection.executemany(
-        "INSERT INTO findings (run_id, category, path, line_start, line_end, description,"
-        " matched, category_ok, match_kind) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        [(run_id, finding["category"], finding["path"], finding["start"], finding["end"],
-          finding["description"], int(finding["matched"]), int(finding["category_ok"]),
-          finding["match_kind"])
-         for finding in findings],
-    )
-    counts = {}
-    for finding in findings:
-        bucket = counts.setdefault(finding["category"], [0, 0])
-        bucket[0] += 1
-        bucket[1] += int(finding["matched"])
-    golden_counts = {}
-    for expected in golden:
-        golden_counts[expected["category"]] = golden_counts.get(expected["category"], 0) + 1
-    rows = []
-    for category in sorted(set(counts) | set(golden_counts)):
-        reported_count, matched_count = counts.get(category, [0, 0])
-        rows.append((run_id, category, golden_counts.get(category, 0), reported_count, matched_count))
-    connection.executemany(
-        "INSERT OR REPLACE INTO categories (run_id, category, golden, reported, matched)"
-        " VALUES (?, ?, ?, ?, ?)",
-        rows,
-    )
-    connection.commit()
-    return run_id
+    last_error = None
+    for attempt in range(1, 6):
+        connection = None
+        try:
+            connection = connect_results(path)
+            cursor = connection.execute(
+                f"INSERT INTO runs ({columns}) VALUES ({placeholders})", list(run.values()))
+            run_id = cursor.lastrowid
+            connection.executemany(
+                "INSERT INTO findings (run_id, category, path, line_start, line_end, description,"
+                " matched, category_ok, match_kind) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                [(run_id, finding["category"], finding["path"], finding["start"], finding["end"],
+                  finding["description"], int(finding["matched"]), int(finding["category_ok"]),
+                  finding["match_kind"])
+                 for finding in findings],
+            )
+            counts = {}
+            for finding in findings:
+                bucket = counts.setdefault(finding["category"], [0, 0])
+                bucket[0] += 1
+                bucket[1] += int(finding["matched"])
+            golden_counts = {}
+            for expected in golden:
+                golden_counts[expected["category"]] = golden_counts.get(expected["category"], 0) + 1
+            rows = []
+            for category in sorted(set(counts) | set(golden_counts)):
+                reported_count, matched_count = counts.get(category, [0, 0])
+                rows.append((run_id, category, golden_counts.get(category, 0), reported_count, matched_count))
+            connection.executemany(
+                "INSERT OR REPLACE INTO categories (run_id, category, golden, reported, matched)"
+                " VALUES (?, ?, ?, ?, ?)",
+                rows,
+            )
+            connection.commit()
+            return run_id
+        except sqlite3.Error as error:
+            last_error = error
+            print(f"results: write attempt {attempt} failed ({error}), retrying", flush=True)
+            time.sleep(attempt * 2)
+        finally:
+            if connection is not None:
+                connection.close()
+    raise RuntimeError(f"could not record the run in {path}: {last_error}")
 
 
 def now_iso():
@@ -596,28 +642,27 @@ def base_run(model, key_sha, golden, task):
     }
 
 
-def run_one(connection, args, model, golden, key_sha, run_index, dsh, use_jail):
+def run_one(results_path, args, model, golden, key_sha, run_index, dsh, use_jail):
     stamp = time.strftime("%Y%m%d-%H%M%S")
     safe_id = re.sub(r"[^A-Za-z0-9._-]+", "-", model["id"])[:40]
-    sandbox = args.work_root / f"{stamp}-{safe_id}-r{run_index}"
-    if sandbox.exists():
-        shutil.rmtree(sandbox)
-    prepare_sandbox(sandbox)
+    run_dir = args.work_root / f"{stamp}-{safe_id}-r{run_index}"
+    sandbox, state = prepare_sandbox(run_dir)
 
-    overlay = sandbox / "eval-overlay.yml"
+    overlay = state / "eval-overlay.yml"
     write_overlay(overlay, model)
     task = args.task or (SMOKE_TASK if args.smoke else AUDIT_TASK)
-    command = dsh_command(dsh, sandbox, overlay, task, use_jail, args.work_root)
-    env = child_env(sandbox, args.work_root)
+    command = dsh_command(dsh, sandbox, overlay, task, use_jail, state)
+    env = child_env(state, args.work_root)
 
     if args.dry_run:
+        print(f"run dir: {run_dir}")
         print(f"sandbox: {sandbox}")
         print(f"overlay: {overlay}")
         print("command:", " ".join(command))
         return True
 
     started_at = now_iso()
-    print(f"[{model['id']}] dsh session started in {sandbox}", flush=True)
+    print(f"[{model['id']}] dsh session started, workspace {sandbox}", flush=True)
     exit_code, stdout, stderr, timed_out, duration = run_process(command, sandbox, env, args.timeout)
 
     solution = sandbox / "bug-hunt" / "solution" / "solution.txt"
@@ -626,7 +671,7 @@ def run_one(connection, args, model, golden, key_sha, run_index, dsh, use_jail):
     reported_text = solution.read_text(encoding="utf-8", errors="replace") if solution.exists() else ""
     reported, raw_lines, duplicates = ([], 0, 0) if args.smoke else parse_findings(reported_text)
     metrics = score(reported, golden, args.line_tolerance)
-    stats = session_stats(sandbox)
+    stats = session_stats(state / "dsh")
     exact_matches = sum(1 for finding in reported if finding["match_kind"] == "exact")
     near_matches = sum(1 for finding in reported if finding["match_kind"] == "near")
     category_mismatches = sum(1 for finding in reported if finding["matched"] and not finding["category_ok"])
@@ -673,8 +718,7 @@ def run_one(connection, args, model, golden, key_sha, run_index, dsh, use_jail):
         "stderr": stderr[-OUTPUT_LIMIT:],
         "_findings": reported,
     })
-    run_id = insert_run(connection, run, golden)
-
+    run_id = insert_run(results_path, run, golden)
     status = "timeout" if timed_out else f"exit {exit_code}"
     print(
         f"[{model['id']}] run {run_id} {status} in {duration:.0f}s | "
@@ -692,11 +736,11 @@ def run_one(connection, args, model, golden, key_sha, run_index, dsh, use_jail):
         flush=True,
     )
     if args.clean:
-        shutil.rmtree(sandbox, ignore_errors=True)
+        shutil.rmtree(run_dir, ignore_errors=True)
     return exit_code == 0 and not timed_out
 
 
-def score_file(connection, args, path, golden, key_sha):
+def score_file(results_path, args, path, golden, key_sha):
     reported, raw_lines, duplicates = parse_findings(Path(path).read_text(encoding="utf-8", errors="replace"))
     metrics = score(reported, golden, args.line_tolerance)
     model = {"id": args.model_name or "manual", "name": "scored file", "url": str(path)}
@@ -727,7 +771,7 @@ def score_file(connection, args, path, golden, key_sha):
         "stderr": "",
         "_findings": reported,
     })
-    run_id = insert_run(connection, run, golden)
+    run_id = insert_run(results_path, run, golden)
     print(
         f"scored {path}: run {run_id} tp={metrics['true_positives']} fp={metrics['false_positives']} "
         f"fn={metrics['false_negatives']} precision={metrics['precision']:.3f} "
@@ -762,7 +806,8 @@ def parse_args():
     parser.add_argument("--model-name", help="id for the ad-hoc model")
     parser.add_argument("--key", default=str(DEFAULT_KEY), help="golden findings file")
     parser.add_argument("--results", default=str(DEFAULT_RESULTS), help="SQLite results database")
-    parser.add_argument("--work-root", default=str(DEFAULT_RUNS), help="parent directory for sandboxes")
+    parser.add_argument("--work-root", default=str(DEFAULT_RUNS),
+                        help="parent directory for run workspaces (outside the repository)")
     parser.add_argument("--timeout", type=float, default=5400, help="seconds per dsh session")
     parser.add_argument("--preflight-wait", type=float, default=900,
                         help="seconds to keep retrying while the model reports loading")
@@ -819,31 +864,34 @@ def main():
             return 1
         models = ready
 
-    connection = open_results(args.results, args.append)
-    try:
-        print(f"results: {args.results} (fresh)" if not args.append
-              else f"results: {args.results} (append)")
+    dsh = shutil.which("dsh")
+    if not dsh:
+        raise SystemExit("dsh not found on PATH")
+    use_jail = not args.no_jail and jail_available()
+    if not use_jail and not args.no_jail:
+        print("warning: bubblewrap unavailable, falling back to env isolation", flush=True)
 
-        if args.score:
-            score_file(connection, args, args.score, golden, key_sha)
-            return 0
-
-        dsh = shutil.which("dsh")
-        if not dsh:
-            raise SystemExit("dsh not found on PATH")
-        use_jail = not args.no_jail and jail_available()
-        if not use_jail and not args.no_jail:
-            print("warning: bubblewrap unavailable, falling back to env isolation", flush=True)
-
-        failures = 0
+    if args.dry_run:
         for model in models:
-            if args.dry_run:
-                run_one(connection, args, model, golden, key_sha, 1, dsh, use_jail)
-                continue
-            for run_index in range(1, max(1, args.runs) + 1):
-                if not run_one(connection, args, model, golden, key_sha, run_index, dsh, use_jail):
-                    failures += 1
+            run_one(args.results, args, model, golden, key_sha, 1, dsh, use_jail)
+        return 0
 
+    open_results(args.results, args.append)
+    print(f"results: {args.results} (fresh)" if not args.append
+          else f"results: {args.results} (append)")
+
+    if args.score:
+        score_file(args.results, args, args.score, golden, key_sha)
+        return 0
+
+    failures = 0
+    for model in models:
+        for run_index in range(1, max(1, args.runs) + 1):
+            if not run_one(args.results, args, model, golden, key_sha, run_index, dsh, use_jail):
+                failures += 1
+
+    connection = connect_results(args.results)
+    try:
         rows = connection.execute(
             "SELECT model_id, id, true_positives, false_positives, false_negatives, precision,"
             " recall, f1, category_hit, exact_matches, near_matches, total_tokens, duration_s,"
