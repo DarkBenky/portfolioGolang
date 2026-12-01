@@ -1,6 +1,9 @@
 package llm
 
-import "errors"
+import (
+	"errors"
+	"unicode/utf8"
+)
 
 type Message struct {
 	Role       string     `json:"role"`
@@ -170,15 +173,27 @@ type streamChunk struct {
 }
 
 func Truncate(value string, limit int) string {
+	if limit <= 0 {
+		return ""
+	}
 	if len(value) <= limit {
 		return value
 	}
-	return value[:limit]
+	return value[:safeCut(value, limit)]
 }
 
 func TrimContext(value string, limit int) string {
 	if len(value) <= limit {
 		return value
 	}
-	return value[:limit] + "\n[truncated]"
+	return value[:safeCut(value, limit)] + "\n[truncated]"
+}
+
+// safeCut moves the byte offset back to a rune start so a truncated string is still
+// valid UTF-8 and JSON encodable.
+func safeCut(value string, limit int) int {
+	for limit > 0 && !utf8.RuneStart(value[limit]) {
+		limit--
+	}
+	return limit
 }

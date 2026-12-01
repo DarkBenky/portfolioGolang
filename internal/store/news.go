@@ -221,10 +221,10 @@ func (d *DB) RunningSummaryHistory(userID string, windowDays int, limit int) ([]
 	return history, rows.Err()
 }
 
-func (d *DB) CachedWebSearch(query string, maxAgeSeconds int64) ([]SearchResult, bool) {
+func (d *DB) CachedWebSearch(userID string, query string, maxAgeSeconds int64) ([]SearchResult, bool) {
 	var payload string
 	var createdAt int64
-	err := d.QueryRow(`SELECT results, created_at FROM web_searches WHERE query_hash = ?`, query).Scan(&payload, &createdAt)
+	err := d.QueryRow(`SELECT results, created_at FROM web_searches WHERE query_hash = ?`, webSearchKey(userID, query)).Scan(&payload, &createdAt)
 	if err != nil || time.Now().Unix()-createdAt > maxAgeSeconds {
 		return nil, false
 	}
@@ -235,14 +235,20 @@ func (d *DB) CachedWebSearch(query string, maxAgeSeconds int64) ([]SearchResult,
 	return results, true
 }
 
-func (d *DB) SaveWebSearch(query string, userID string, results []SearchResult) error {
+// webSearchKey scopes the cache to the user: results and the RAG attribution that
+// follows them must not leak between accounts.
+func webSearchKey(userID string, query string) string {
+	return userID + "\x00" + strings.ToLower(strings.TrimSpace(query))
+}
+
+func (d *DB) SaveWebSearch(userID string, query string, results []SearchResult) error {
 	payload, err := json.Marshal(results)
 	if err != nil {
 		return err
 	}
 	_, err = d.Exec(`INSERT INTO web_searches (query_hash, query, user_id, results, created_at)
 		VALUES (?, ?, ?, ?, ?) ON CONFLICT(query_hash) DO UPDATE SET results = excluded.results,
-		created_at = excluded.created_at`, query, query, userID, string(payload), Now())
+		user_id = excluded.user_id, created_at = excluded.created_at`, webSearchKey(userID, query), query, userID, string(payload), Now())
 	return err
 }
 

@@ -91,18 +91,11 @@ func (s *Service) Run(ctx context.Context, userID string, conversationID string,
 
 	history, err := s.db.CompactChatHistory(conversationID, historyKeep)
 	if err == nil {
-		// The question is saved before the stream starts, so drop the trailing copy.
-		if n := len(history); n > 0 && history[n-1].Role == "user" && history[n-1].Content == question {
-			history = history[:n-1]
-		}
-		for _, message := range history {
-			if message.Role == "user" || (message.Role == "assistant" && message.Status == "done") {
-				messages = append(messages, llm.Message{Role: message.Role, Content: llm.Truncate(message.Content, 2000)})
-				trace.History++
-			}
+		for _, message := range usableHistory(history, question) {
+			messages = append(messages, llm.Message{Role: message.Role, Content: llm.Truncate(message.Content, 2000)})
+			trace.History++
 		}
 	}
-	messages = append(messages, llm.Message{Role: "user", Content: question})
 
 	var sources []store.SearchResult
 	webSearches := 0
@@ -110,10 +103,12 @@ func (s *Service) Run(ctx context.Context, userID string, conversationID string,
 
 	// A pasted link is read before the first model call. Answering "I cannot open
 	// links" is never useful, and the text is then in the prompt whether or not the
-	// model decides to call a tool.
-	if pages := s.prefetchLinks(userID, question, emit); len(pages) > 0 {
-		messages = append(messages, llm.Message{Role: "system", Content: pages})
+	// model decides to call a tool. Page text is user data, so it goes in a user
+	// message where it cannot override instructions.
+	if pages := s.prefetchLinks(userID, question, emit, &sources); len(pages) > 0 {
+		messages = append(messages, llm.Message{Role: "user", Content: pages})
 	}
+	messages = append(messages, llm.Message{Role: "user", Content: question})
 
 	for round := 0; round < maxToolRounds; round++ {
 		step := TraceStep{Round: round + 1}
@@ -124,8 +119,13 @@ func (s *Service) Run(ctx context.Context, userID string, conversationID string,
 		if round == maxToolRounds-1 {
 			roundTools = nil
 		}
+		stream := &answerStream{}
 		completion, err := s.llm.Chat(ctx, llm.KindChat, userID, messages, roundTools, llm.Handlers{
-			OnDelta: func(delta string) { emit(map[string]any{"delta": delta}) },
+			OnDelta: func(delta string) {
+				if text := stream.write(delta); text != "" {
+					emit(map[string]any{"delta": text})
+				}
+			},
 			OnReasoning: func(delta string) {
 				step.Reasoning += delta
 				emit(map[string]any{"reasoning": delta})
@@ -136,6 +136,9 @@ func (s *Service) Run(ctx context.Context, userID string, conversationID string,
 			trace.DurationMS = time.Since(started).Milliseconds()
 			emit(map[string]any{"error": "Model request failed. Please try again."})
 			return "", nil, trace
+		}
+		if text := stream.flush(); text != "" {
+			emit(map[string]any{"delta": text})
 		}
 		step.Content = completion.Content
 		step.PromptTokens = completion.PromptTokens
@@ -175,7 +178,7 @@ func (s *Service) Run(ctx context.Context, userID string, conversationID string,
 			break
 		}
 
-		messages = append(messages, llm.Message{Role: "assistant", ToolCalls: completion.ToolCalls})
+		messages = append(messages, llm.Message{Role: "assistant", Content: completion.Content, ToolCalls: completion.ToolCalls})
 		for _, call := range completion.ToolCalls {
 			emit(map[string]any{"tool": map[string]any{"name": call.Function.Name, "arguments": call.Function.Arguments}})
 			toolStart := time.Now()
@@ -195,6 +198,7 @@ func (s *Service) Run(ctx context.Context, userID string, conversationID string,
 		trace.Steps = append(trace.Steps, step)
 	}
 
+	sources = trimSources(sources)
 	trace.Sources = len(sources)
 	if strings.TrimSpace(finalAnswer) == "" {
 		// tencent/hy4-flash sometimes spends the whole completion budget on
@@ -226,9 +230,32 @@ func (s *Service) Run(ctx context.Context, userID string, conversationID string,
 	trace.DurationMS = time.Since(started).Milliseconds()
 	if strings.TrimSpace(finalAnswer) == "" {
 		emit(map[string]any{"error": "I could not generate an answer. Please try again."})
-		return "", trimSources(sources), trace
+		return "", sources, trace
 	}
-	return finalAnswer, trimSources(sources), trace
+	return finalAnswer, sources, trace
+}
+
+// usableHistory drops the rows of the turn in progress and assistant rows that never
+// finished, so the model never sees its own placeholder or a duplicated question.
+func usableHistory(history []store.ChatMessage, question string) []store.ChatMessage {
+	for len(history) > 0 {
+		last := history[len(history)-1]
+		if last.Role == "assistant" && (last.Status == "streaming" || last.Status == "failed" || last.Content == "") {
+			history = history[:len(history)-1]
+			continue
+		}
+		break
+	}
+	if n := len(history); n > 0 && history[n-1].Role == "user" && history[n-1].Content == question {
+		history = history[:n-1]
+	}
+	kept := make([]store.ChatMessage, 0, len(history))
+	for _, message := range history {
+		if message.Role == "user" || (message.Role == "assistant" && message.Status != "streaming" && message.Status != "failed" && message.Content != "") {
+			kept = append(kept, message)
+		}
+	}
+	return kept
 }
 
 func toolNames(tools []llm.Tool) []string {
@@ -241,7 +268,7 @@ func toolNames(tools []llm.Tool) []string {
 
 func trimSources(sources []store.SearchResult) []store.SearchResult {
 	if len(sources) > 8 {
-		sources = sources[len(sources)-8:]
+		sources = sources[:8]
 	}
 	result := make([]store.SearchResult, 0, len(sources))
 	for _, source := range sources {
@@ -252,7 +279,11 @@ func trimSources(sources []store.SearchResult) []store.SearchResult {
 
 func (s *Service) callTool(userID string, call llm.ToolCall, webSearches *int, sources *[]store.SearchResult, emit Emitter) string {
 	var args map[string]any
-	_ = json.Unmarshal([]byte(call.Function.Arguments), &args)
+	if raw := strings.TrimSpace(call.Function.Arguments); raw != "" {
+		if err := json.Unmarshal([]byte(raw), &args); err != nil {
+			return "Invalid tool arguments for " + call.Function.Name + ": " + llm.Truncate(raw, 200)
+		}
+	}
 	text := func(key string) string {
 		value, _ := args[key].(string)
 		return strings.TrimSpace(value)
@@ -321,7 +352,7 @@ func (s *Service) readURL(userID string, target string, emit Emitter, sources *[
 // storePage keeps a read page for later turns and refreshes the index. Without the
 // trigger the page would only become searchable at the next scheduled reindex.
 func (s *Service) storePage(userID string, key string, result store.SearchResult) {
-	_ = s.db.SaveWebSearch(strings.ToLower(key), userID, []store.SearchResult{result})
+	_ = s.db.SaveWebSearch(userID, strings.ToLower(key), []store.SearchResult{result})
 	if s.rag != nil {
 		s.rag.Trigger()
 	}
@@ -329,31 +360,26 @@ func (s *Service) storePage(userID string, key string, result store.SearchResult
 
 // prefetchLinks reads the links contained in the question so the model never has
 // to claim it cannot open them. Returns an empty string when there is no link.
-func (s *Service) prefetchLinks(userID string, question string, emit Emitter) string {
+func (s *Service) prefetchLinks(userID string, question string, emit Emitter, sources *[]store.SearchResult) string {
 	matches := urlPattern.FindAllString(question, 2)
 	if len(matches) == 0 {
 		return ""
 	}
-	var sb strings.Builder
-	sb.WriteString("The user pasted these links. Their content is below; use it directly and do not say that you cannot open links.\n")
-	read := 0
+	lines := make([]string, 0, len(matches))
 	for _, match := range matches {
-		text, title, err := s.market.PageText(strings.TrimRight(match, ".,;:"))
+		link := strings.TrimRight(match, ".,;:")
+		text, title, err := s.market.PageText(link)
 		if err != nil {
-			fmt.Fprintf(&sb, "- %s: could not be read (%v).\n", match, err)
+			lines = append(lines, "- "+link+": could not be read ("+err.Error()+").")
 			continue
 		}
-		read++
-		emit(map[string]any{"search_results": []store.SearchResult{{
-			Title: title, URL: match, Snippet: llm.Truncate(text, 300), Text: text,
-		}}})
-		s.storePage(userID, match, store.SearchResult{Title: title, URL: match, Snippet: llm.Truncate(text, 300), Text: text})
-		fmt.Fprintf(&sb, "- %s (%s):\n%s\n", match, title, llm.Truncate(text, 4000))
+		result := store.SearchResult{Title: title, URL: link, Snippet: llm.Truncate(text, 300), Text: text}
+		*sources = append(*sources, result)
+		emit(map[string]any{"search_results": []store.SearchResult{result}})
+		s.storePage(userID, link, result)
+		lines = append(lines, "- "+link+" ("+title+"):\n"+llm.Truncate(text, 4000))
 	}
-	if read == 0 {
-		return ""
-	}
-	return sb.String()
+	return "Pasted link content:\n" + strings.Join(lines, "\n")
 }
 
 func (s *Service) webSearch(userID string, query string) (string, []store.SearchResult) {
@@ -363,7 +389,7 @@ func (s *Service) webSearch(userID string, query string) (string, []store.Search
 	}
 	// Six hours keeps repeated questions cheap while a "latest news" ask does not
 	// replay results from the previous week.
-	if cached, ok := s.db.CachedWebSearch(key, 6*3600); ok {
+	if cached, ok := s.db.CachedWebSearch(userID, key, 6*3600); ok {
 		return formatSources(cached), cached
 	}
 	results, status := s.market.Search(query, 5)
@@ -380,7 +406,7 @@ func (s *Service) webSearch(userID string, query string) (string, []store.Search
 	for _, result := range results {
 		stores = append(stores, store.SearchResult{Title: result.Title, URL: result.URL, Snippet: result.Snippet, Text: result.Text, Date: result.Date})
 	}
-	_ = s.db.SaveWebSearch(key, userID, stores)
+	_ = s.db.SaveWebSearch(userID, key, stores)
 	return formatSources(stores), stores
 }
 
@@ -405,36 +431,102 @@ func formatSources(results []store.SearchResult) string {
 	return llm.Truncate(sb.String(), 5000)
 }
 
+type currencyTotal struct {
+	cost  float64
+	value float64
+}
+
+// portfolioTotals keeps currencies apart: adding USD and EUR values produces a
+// number that means nothing.
+func portfolioTotals(holdings []store.Holding, closes map[string]float64) (map[string]currencyTotal, []string) {
+	totals := map[string]currencyTotal{}
+	for _, holding := range holdings {
+		currency := holding.Currency
+		if currency == "" {
+			currency = "?"
+		}
+		total := totals[currency]
+		total.cost += holding.PurchasePrice * holding.Quantity
+		total.value += positionValue(holding, closes)
+		totals[currency] = total
+	}
+	currencies := make([]string, 0, len(totals))
+	for currency := range totals {
+		currencies = append(currencies, currency)
+	}
+	sort.Strings(currencies)
+	return totals, currencies
+}
+
+// positionValue uses the latest stored close and falls back to the purchase price,
+// like the HTTP views, so positions without a fresh bar still count.
+func positionValue(holding store.Holding, closes map[string]float64) float64 {
+	if closePrice, ok := closes[holding.Ticker]; ok && closePrice > 0 {
+		return closePrice * holding.Quantity
+	}
+	return holding.PurchasePrice * holding.Quantity
+}
+
+func holdingValues(holdings []store.Holding, closes map[string]float64) map[string]float64 {
+	values := make(map[string]float64, len(holdings))
+	for _, holding := range holdings {
+		values[holding.IDHolding] = positionValue(holding, closes)
+	}
+	return values
+}
+
+// baseCurrency picks the currency of the largest position by cost, which keeps
+// weights comparable when a portfolio holds several currencies.
+func baseCurrency(holdings []store.Holding) string {
+	base := ""
+	largest := 0.0
+	for _, holding := range holdings {
+		if cost := holding.PurchasePrice * holding.Quantity; base == "" || cost > largest {
+			base, largest = holding.Currency, cost
+		}
+	}
+	return base
+}
+
+func (s *Service) convertCurrency(value float64, from string, to string) (float64, bool) {
+	if from == "" || to == "" || strings.EqualFold(from, to) {
+		return value, true
+	}
+	rate, err := s.market.Rate(from, to)
+	if err != nil || rate <= 0 {
+		return value, false
+	}
+	return value * rate, true
+}
+
 func (s *Service) portfolioSummary(userID string) string {
 	holdings, err := s.db.GetHoldingsByUser(userID)
 	if err != nil || len(holdings) == 0 {
 		return "No holdings recorded."
 	}
 	var tickers []string
-	totalCost := 0.0
 	var sb strings.Builder
 	for _, holding := range holdings {
 		tickers = append(tickers, holding.Ticker)
-		totalCost += holding.PurchasePrice * holding.Quantity
 		fmt.Fprintf(&sb, "- %s (%s): %g shares at %g %s, ETF=%v, TER=%g%%\n",
 			holding.Name, holding.Ticker, holding.Quantity, holding.PurchasePrice, holding.Currency, holding.ETF, holding.TER)
 	}
 	closes, _ := s.prices.LatestCloses(tickers)
-	totalValue := 0.0
-	sb.WriteString("\nLatest prices:\n")
+	sb.WriteString("\nLatest stored closes:\n")
 	for _, ticker := range tickers {
 		if closePrice, ok := closes[ticker]; ok {
-			sb.WriteString(fmt.Sprintf("- %s: %.4f\n", ticker, closePrice))
+			fmt.Fprintf(&sb, "- %s: %.4f\n", ticker, closePrice)
 		}
 	}
-	for _, holding := range holdings {
-		if closePrice, ok := closes[holding.Ticker]; ok {
-			totalValue += closePrice * holding.Quantity
+	totals, currencies := portfolioTotals(holdings, closes)
+	for _, currency := range currencies {
+		total := totals[currency]
+		if total.cost > 0 {
+			fmt.Fprintf(&sb, "\nCost basis %.2f %s, current value %.2f %s, gain %.2f%%\n",
+				total.cost, currency, total.value, currency, (total.value-total.cost)/total.cost*100)
+			continue
 		}
-	}
-	if totalCost > 0 {
-		fmt.Fprintf(&sb, "\nCost basis %.2f, current value %.2f, gain %.2f%%\n",
-			totalCost, totalValue, (totalValue-totalCost)/totalCost*100)
+		fmt.Fprintf(&sb, "\nCurrent value %.2f %s\n", total.value, currency)
 	}
 	return llm.TrimContext(sb.String(), 3000)
 }
@@ -458,13 +550,18 @@ func (s *Service) priceHistory(ticker string, days int) string {
 		peak = max(peak, value)
 		trough = min(trough, value)
 	}
+	change := 0.0
+	if first != 0 {
+		change = (last - first) / first * 100
+	}
 	return fmt.Sprintf("%s: %d bars from %s to %s. First %.4f, last %.4f, change %.2f%%, peak %.4f, trough %.4f.",
 		ticker, len(series), time.Unix(dates[0], 0).UTC().Format("2006-01-02"),
 		time.Unix(dates[len(dates)-1], 0).UTC().Format("2006-01-02"),
-		first, last, (last-first)/first*100, peak, trough)
+		first, last, change, peak, trough)
 }
 
 func (s *Service) news(ticker string, limit int) string {
+	limit = min(max(limit, 1), 20)
 	ticker = s.market.ResolveTicker(ticker)
 	if ticker == "" {
 		recent, err := s.db.RecentNews(min(limit, 5), 0)
@@ -488,10 +585,11 @@ func (s *Service) news(ticker string, limit int) string {
 			sb.WriteString("  " + llm.Truncate(item.Summary, 300) + "\n")
 		}
 	}
-	return sb.String()
+	return llm.TrimContext(sb.String(), 4000)
 }
 
 func (s *Service) spending(userID string, days int) string {
+	days = min(max(days, 1), 3650)
 	expenses, err := bills.GetExpensesByUserID(userID)
 	if err != nil {
 		return "No spending data."
@@ -500,7 +598,9 @@ func (s *Service) spending(userID string, days int) string {
 	byCategory := map[string]float64{}
 	total := 0.0
 	for _, expense := range expenses {
-		if expense.Date < cutoff {
+		// Only a parseable ISO date can be compared; a free-form date must not
+		// silently fall outside every window.
+		if isISODate(expense.Date) && expense.Date < cutoff {
 			continue
 		}
 		byCategory[expense.Category] += expense.Amount
@@ -518,10 +618,15 @@ func (s *Service) spending(userID string, days int) string {
 		fmt.Fprintf(&sb, "- %s: %.2f\n", category, byCategory[category])
 	}
 	if len(stats) > 0 {
-		fmt.Fprintf(&sb, "Bank: in %.2f, out %.2f, net %.2f\n",
+		fmt.Fprintf(&sb, "Bank totals all time (transfers and savings excluded): in %.2f, out %.2f, net %.2f\n",
 			float64Of(stats["total_in"]), float64Of(stats["total_out"]), float64Of(stats["net"]))
 	}
 	return sb.String()
+}
+
+func isISODate(value string) bool {
+	_, err := time.Parse("2006-01-02", value)
+	return err == nil
 }
 
 func float64Of(value any) float64 {
@@ -537,6 +642,9 @@ func float64Of(value any) float64 {
 }
 
 func (s *Service) searchDocuments(userID string, query string) string {
+	if s.rag == nil {
+		return "No stored documents matched that query."
+	}
 	results, err := s.rag.Search(userID, nil, query, maxContextHR)
 	if err != nil || len(results) == 0 {
 		return "No stored documents matched that query."
@@ -564,15 +672,17 @@ func (s *Service) allocation(userID string) string {
 		tickers = append(tickers, holding.Ticker)
 	}
 	closes, _ := s.prices.LatestCloses(tickers)
-	values := make(map[string]float64, len(holdings))
+	values := holdingValues(holdings, closes)
+	base := baseCurrency(holdings)
+	missingRate := ""
 	total := 0.0
 	for _, holding := range holdings {
-		price := holding.PurchasePrice
-		if closePrice, ok := closes[holding.Ticker]; ok && closePrice > 0 {
-			price = closePrice
+		value, ok := s.convertCurrency(values[holding.IDHolding], holding.Currency, base)
+		if !ok && missingRate == "" {
+			missingRate = holding.Currency + "/" + base
 		}
-		values[holding.IDHolding] = price * holding.Quantity
-		total += values[holding.IDHolding]
+		values[holding.IDHolding] = value
+		total += value
 	}
 	if total <= 0 {
 		return "No prices available for the allocation."
@@ -581,6 +691,9 @@ func (s *Service) allocation(userID string) string {
 	regions := map[string]float64{}
 	var sb strings.Builder
 	sb.WriteString("Position weights, largest first:\n")
+	if missingRate != "" {
+		fmt.Fprintf(&sb, "No FX rate for %s, so those positions use their raw value.\n", missingRate)
+	}
 	ordered := append([]store.Holding{}, holdings...)
 	sort.Slice(ordered, func(i, j int) bool {
 		return values[ordered[i].IDHolding] > values[ordered[j].IDHolding]
@@ -657,11 +770,13 @@ func (s *Service) context(userID string, question string) string {
 	if summary, err := s.db.LatestRunningSummary(userID, 30); err == nil && summary != nil {
 		fmt.Fprintf(&sb, "\nRUNNING SUMMARY: %s", llm.Truncate(summary.Summary, 1200))
 	}
-	if results, err := s.rag.Search(userID, nil, question, 4); err == nil && len(results) > 0 {
-		sb.WriteString("\nRELEVANT STORED DOCUMENTS\n")
-		for _, result := range results {
-			fmt.Fprintf(&sb, "- (%s %s): %s\n", result.Chunk.Source, result.Chunk.Ticker,
-				llm.Truncate(result.Chunk.Content, 400))
+	if s.rag != nil {
+		if results, err := s.rag.Search(userID, nil, question, 4); err == nil && len(results) > 0 {
+			sb.WriteString("\nRELEVANT STORED DOCUMENTS\n")
+			for _, result := range results {
+				fmt.Fprintf(&sb, "- (%s %s): %s\n", result.Chunk.Source, result.Chunk.Ticker,
+					llm.Truncate(result.Chunk.Content, 400))
+			}
 		}
 	}
 	return llm.TrimContext(sb.String(), contextBudget)
@@ -743,9 +858,10 @@ func localTools() []llm.Tool {
 }
 
 var (
-	dsmlPattern  = regexp.MustCompile(`(?s)<invoke\s+name="web_search">.*?</invoke>`)
-	dsmlMarker   = regexp.MustCompile(`(?s)<｜DSML｜｜invoke>.*`)
-	queryPattern = regexp.MustCompile(`(?s)<invoke\s+name="web_search">.*?<parameter\s+name="query">(.*?)</parameter>.*?</invoke>`)
+	dsmlBlock    = regexp.MustCompile(`(?s)<[^<>\n]*invoke[^<>\n]*>.*?</[^<>\n]*invoke>`)
+	dsmlMarker   = regexp.MustCompile(`(?s)<[^<>\n]*DSML[^<>\n]*>.*`)
+	dsmlTag      = regexp.MustCompile(`<[^<>\n]*invoke[^<>\n]*>`)
+	queryPattern = regexp.MustCompile(`(?s)<[^<>\n]*invoke[^<>\n]*name="web_search"[^<>\n]*>.*?<[^<>\n]*name="query"[^<>\n]*>(.*?)</[^<>\n]*parameter>`)
 )
 
 func extractWebSearchQueries(content string) []string {
@@ -761,7 +877,39 @@ func extractWebSearchQueries(content string) []string {
 }
 
 func stripDSML(content string) string {
-	content = dsmlPattern.ReplaceAllString(content, "")
+	content = dsmlBlock.ReplaceAllString(content, "")
 	content = dsmlMarker.ReplaceAllString(content, "")
-	return strings.TrimSpace(content)
+	return dsmlTag.ReplaceAllString(content, "")
+}
+
+// answerStream hides tool markup while tokens stream: text from the first '<' is
+// held back until the round ends, then the cleaned tail is emitted. What the UI
+// shows therefore matches the stored answer.
+type answerStream struct {
+	held   bool
+	buffer strings.Builder
+}
+
+func (a *answerStream) write(delta string) string {
+	if a.held {
+		a.buffer.WriteString(delta)
+		return ""
+	}
+	index := strings.IndexByte(delta, '<')
+	if index < 0 {
+		return delta
+	}
+	a.held = true
+	a.buffer.WriteString(delta[index:])
+	return delta[:index]
+}
+
+func (a *answerStream) flush() string {
+	if !a.held {
+		return ""
+	}
+	text := stripDSML(a.buffer.String())
+	a.buffer.Reset()
+	a.held = false
+	return text
 }

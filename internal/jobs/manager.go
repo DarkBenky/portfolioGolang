@@ -758,7 +758,7 @@ func (m *Manager) GenerateSituation(task store.SituationTask) {
 
 func (m *Manager) searchWithCache(ctx context.Context, userID string, query string) ([]store.SearchResult, string) {
 	key := strings.ToLower(strings.TrimSpace(query))
-	if cached, ok := m.DB.CachedWebSearch(key, 7*86400); ok {
+	if cached, ok := m.DB.CachedWebSearch(userID, key, 7*86400); ok {
 		return cached, "cached"
 	}
 	results, status := m.Market.SearchWithContent(query, 5)
@@ -767,7 +767,7 @@ func (m *Manager) searchWithCache(ctx context.Context, userID string, query stri
 		stores = append(stores, store.SearchResult{Title: result.Title, URL: result.URL, Snippet: result.Snippet, Text: result.Text})
 	}
 	if len(stores) > 0 {
-		_ = m.DB.SaveWebSearch(key, userID, stores)
+		_ = m.DB.SaveWebSearch(userID, key, stores)
 	}
 	return stores, status
 }

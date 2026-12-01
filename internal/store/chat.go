@@ -113,9 +113,8 @@ func (d *DB) UpdateConversationTitleIfDefault(conversationID string, title strin
 	d.Exec(`UPDATE conversations SET title = ? WHERE id = ? AND title = ''`, title, conversationID)
 }
 
-// CompactChatHistory returns the last keep messages and collapses older turns into a
-// short digest. Sending every old message back to the model is the single largest
-// avoidable chat cost.
+// CompactChatHistory returns the last keep messages; anything older is not sent back
+// to the model, which is the single largest avoidable chat cost.
 func (d *DB) CompactChatHistory(conversationID string, keep int) ([]ChatMessage, error) {
 	all, err := d.ConversationMessages(conversationID, 200)
 	if err != nil {
