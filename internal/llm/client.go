@@ -146,7 +146,7 @@ func (c *Client) do(ctx context.Context, kind Kind, messages []Message, tools []
 		if readErr != nil {
 			return nil, readErr
 		}
-		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
+		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 400 {
 			lastErr = fmt.Errorf("llm: http %d %s", resp.StatusCode, Truncate(string(raw), 200))
 			time.Sleep(time.Duration(attempt+1) * 3 * time.Second)
 			continue

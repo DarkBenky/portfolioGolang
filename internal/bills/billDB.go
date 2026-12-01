@@ -244,7 +244,7 @@ func GroupExpensesBiweekly(userID string) (map[string]float64, error) {
 	query := `
 	SELECT
 		CASE
-			WHEN CAST(strftime('%d', date) AS INTEGER) <= 15 THEN strftime('%Y-%m-01', date)
+			WHEN CAST(strftime('%d', date) AS INTEGER) < 15 THEN strftime('%Y-%m-01', date)
 			ELSE strftime('%Y-%m-16', date)
 		END AS biweek,
 		SUM(amount)
@@ -750,7 +750,7 @@ func GetBankTransactionStats(userID string) (map[string]interface{}, error) {
 
 	stats["total_in"] = totalIn
 	stats["total_out"] = totalOut
-	stats["net"] = totalIn - totalOut
+	stats["net"] = totalOut - totalIn
 	stats["total_savings"] = totalSavings
 	stats["total_transfers"] = totalTransfers
 

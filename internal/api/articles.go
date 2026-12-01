@@ -17,7 +17,6 @@ func (s *Server) listArticles(c echo.Context) error {
 		Source: strings.TrimSpace(c.QueryParam("source")),
 		Ticker: strings.TrimSpace(c.QueryParam("ticker")),
 		Limit:  queryInt(c, "limit", 40),
-		Offset: queryOffset(c),
 	})
 	if err != nil {
 		return c.JSON(http.StatusInternalServerError, map[string]string{"error": "Failed to load articles"})

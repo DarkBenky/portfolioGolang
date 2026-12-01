@@ -85,7 +85,7 @@ func (s *Server) chatHandler(c echo.Context) error {
 		response.Flush()
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
 	answer, sources, trace := s.Chat.Run(ctx, userID, conversation.ID, request.Message, emit)

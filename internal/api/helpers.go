@@ -36,7 +36,7 @@ type intervalBucket struct {
 func (b intervalBucket) start(timestamp int64) int64 {
 	switch {
 	case b.weekly:
-		return ((timestamp-345600)/604800)*604800 + 345600
+		return (timestamp / 604800) * 604800
 	case b.monthly:
 		t := time.Unix(timestamp, 0).UTC()
 		return time.Date(t.Year(), t.Month(), 1, 0, 0, 0, 0, time.UTC).Unix()

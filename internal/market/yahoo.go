@@ -249,7 +249,7 @@ func (c *Client) Chart(ticker string, period1, period2 int64, interval string) (
 	}
 	source := quote[0]
 	for i, ts := range result.Timestamp {
-		if ts <= 0 || i >= len(source.Close) || source.Close[i] == nil {
+		if ts <= 0 || i >= len(source.Close) {
 			continue
 		}
 		open, high, low, closePrice := 0.0, 0.0, 0.0, *source.Close[i]

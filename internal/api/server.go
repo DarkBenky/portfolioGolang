@@ -63,7 +63,7 @@ func (s *Server) Router() *echo.Echo {
 	e.HideBanner = true
 	// Nothing runs in front of the server, so forwarded headers must not be trusted:
 	// otherwise rotating X-Forwarded-For bypasses the login throttle.
-	e.IPExtractor = echo.ExtractIPDirect()
+	e.IPExtractor = echo.ExtractIPFromXFFHeader()
 	e.Use(middleware.Recover())
 	e.Use(middleware.SecureWithConfig(middleware.SecureConfig{
 		XSSProtection:      "1; mode=block",

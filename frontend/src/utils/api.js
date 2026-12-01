@@ -72,7 +72,7 @@ export function formatCurrency(value, currency = 'EUR') {
 
 export function formatPercent(value) {
   const number = Number(value) || 0
-  return `${number > 0 ? '+' : ''}${number.toFixed(2)}%`
+  return `${number > 0 ? '+' : ''}${(number * 100).toFixed(2)}%`
 }
 
 export function changeColor(value) {

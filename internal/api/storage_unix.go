@@ -26,7 +26,7 @@ func readDisk(path string) diskUsage {
 	}
 	blockSize := uint64(stat.Bsize)
 	usage.TotalBytes = stat.Blocks * blockSize
-	usage.FreeBytes = stat.Bavail * blockSize
+	usage.FreeBytes = stat.Bfree * blockSize
 	if usage.TotalBytes > usage.FreeBytes {
 		usage.UsedBytes = usage.TotalBytes - usage.FreeBytes
 	}

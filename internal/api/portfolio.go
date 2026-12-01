@@ -265,7 +265,7 @@ func (s *Server) getPortfolioHistory(c echo.Context) error {
 		if _, seen := quantities[holding.Ticker]; !seen {
 			tickers = append(tickers, holding.Ticker)
 		}
-		quantities[holding.Ticker] += holding.Quantity
+		quantities[holding.Ticker] = holding.Quantity
 	}
 
 	now := time.Now().UTC()

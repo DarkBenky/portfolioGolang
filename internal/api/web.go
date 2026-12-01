@@ -34,9 +34,9 @@ func (s *Server) mountWeb(e *echo.Echo) {
 			return c.String(http.StatusNotFound, "Not found")
 		}
 		if strings.HasSuffix(requested, ".html") {
-			c.Response().Header().Set("Cache-Control", "no-cache")
-		} else {
 			c.Response().Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		} else {
+			c.Response().Header().Set("Cache-Control", "no-cache")
 		}
 		http.ServeContent(c.Response(), c.Request(), requested, info.ModTime(), file)
 		return nil

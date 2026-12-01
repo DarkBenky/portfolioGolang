@@ -140,7 +140,7 @@ func (s *Server) assetCandles(identifier string, interval string) ([]prices.Cand
 	lookback := prices.IntervalLookback(interval, s.Cfg.PriceLookback5mDays)
 	start := int64(0)
 	if lookback > 0 {
-		start = now.Add(-time.Duration(lookback) * time.Second).Unix()
+		start = now.Add(-time.Duration(lookback) * time.Minute).Unix()
 	}
 	candles, err := s.Prices.Candles(ticker, start, now.Unix(), interval)
 	if err == nil && len(candles) > 0 {
@@ -225,7 +225,7 @@ func (s *Server) getAssetChange(c echo.Context) error {
 }
 
 func (s *Server) getAssetNews(c echo.Context) error {
-	limit := queryInt(c, "limit", 10)
+	limit := queryInt(c, "count", 10)
 	offset := queryOffset(c)
 	identifier := c.QueryParam("ticker")
 	ticker := s.resolveTicker(identifier)

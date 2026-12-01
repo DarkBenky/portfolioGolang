@@ -72,7 +72,7 @@ func main() {
 		Retention5mDays: cfg.PriceRetention5mDays,
 		Retention1hDays: cfg.PriceRetention1hDays,
 		Lookback5mDays:  cfg.PriceLookback5mDays,
-		SummaryMaxChars: 12000,
+		SummaryMaxChars: 1200,
 		EmbedArticles:   cfg.EmbedArticles,
 	})
 
