@@ -163,6 +163,27 @@ def yaml_str(value):
     return json.dumps(value, ensure_ascii=False)
 
 
+def format_count(value):
+    """Render a large count compactly: 826, 12.3K, 126.2M, 1.2B."""
+    number = float(value or 0)
+    for limit, suffix in ((1e9, "B"), (1e6, "M"), (1e3, "K")):
+        if abs(number) >= limit:
+            return f"{number / limit:.1f}{suffix}"
+    return f"{number:.0f}"
+
+
+def format_duration(milliseconds):
+    """Render milliseconds as 4.3s, 59m55s or 3h12m."""
+    seconds = (milliseconds or 0) / 1000
+    if seconds < 60:
+        return f"{seconds:.1f}s"
+    minutes, seconds = divmod(int(round(seconds)), 60)
+    if minutes < 60:
+        return f"{minutes}m{seconds:02d}s"
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours}h{minutes:02d}m"
+
+
 def normalize_path(value):
     value = value.strip().replace("\\", "/")
     while value.startswith("./"):
@@ -728,7 +749,7 @@ def run_one(results_path, args, model, golden, key_sha, run_index, dsh, use_jail
     run_id = insert_run(results_path, run, golden)
     status = "timeout" if timed_out else f"exit {exit_code}"
     print(
-        f"[{model['id']}] run {run_id} {status} in {duration:.0f}s | "
+        f"[{model['id']}] run {run_id} {status} in {format_duration(duration * 1000)} | "
         f"tp={metrics['true_positives']} fp={metrics['false_positives']} fn={metrics['false_negatives']} "
         f"precision={metrics['precision']:.3f} recall={metrics['recall']:.3f} f1={metrics['f1']:.3f} | "
         f"exact={exact_matches} near={near_matches} cat_miss={category_mismatches}",
@@ -736,10 +757,11 @@ def run_one(results_path, args, model, golden, key_sha, run_index, dsh, use_jail
     )
     print(
         f"[{model['id']}] analytics {stats['llm_calls']} calls, {stats['steps']} steps, "
-        f"{stats['tool_calls']} tools | tokens in={stats['input_tokens']} out={stats['output_tokens']} "
-        f"cache={stats['cached_tokens']} total={stats['total_tokens']} "
-        f"({tokens_per_finding:.0f}/tp) | model={stats['model_time_ms'] / 1000:.1f}s "
-        f"tools={stats['tool_time_ms'] / 1000:.1f}s first={stats['first_response_ms'] / 1000:.1f}s",
+        f"{stats['tool_calls']} tools | tokens in={format_count(stats['input_tokens'])} "
+        f"out={format_count(stats['output_tokens'])} cache={format_count(stats['cached_tokens'])} "
+        f"total={format_count(stats['total_tokens'])} "
+        f"({format_count(tokens_per_finding)}/tp) | model={format_duration(stats['model_time_ms'])} "
+        f"tools={format_duration(stats['tool_time_ms'])} first={format_duration(stats['first_response_ms'])}",
         flush=True,
     )
     if args.clean:
@@ -911,8 +933,9 @@ def main():
                  exact_matches, near_matches, total_tokens, duration, model_ms, tool_ms, exit_code) in rows:
                 print(f"{model_id[:32]:32} {run_id:4} {tp:3} {fp:4} {fn:4} "
                       f"{precision:6.3f} {recall:6.3f} {f1:6.3f} {category_hit:5.2f} "
-                      f"{exact_matches:5} {near_matches:4} {total_tokens:8} "
-                      f"{duration:5.0f}s {model_ms / 1000:5.0f}s {tool_ms / 1000:5.0f}s {exit_code:4}")
+                      f"{exact_matches:5} {near_matches:4} {format_count(total_tokens):>7} "
+                      f"{format_duration(duration * 1000):>7} {format_duration(model_ms):>6} "
+                      f"{format_duration(tool_ms):>6} {exit_code:4}")
 
             last_run = rows[-1][1]
             breakdown = connection.execute(
