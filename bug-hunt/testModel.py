@@ -119,6 +119,7 @@ CREATE TABLE IF NOT EXISTS runs (
     f1 REAL,
     category_hit REAL,
     llm_calls INTEGER NOT NULL DEFAULT 0,
+    sessions INTEGER NOT NULL DEFAULT 0,
     steps INTEGER NOT NULL DEFAULT 0,
     tool_calls INTEGER NOT NULL DEFAULT 0,
     input_tokens INTEGER NOT NULL DEFAULT 0,
@@ -451,10 +452,33 @@ def run_process(command, cwd, env, timeout):
     return process.returncode, stdout or "", stderr or "", timed_out, time.monotonic() - started
 
 
+def merged_span(intervals):
+    """Total wall-clock time covered by a set of intervals, overlaps counted once."""
+    if not intervals:
+        return 0
+    intervals = sorted(intervals)
+    total = 0
+    start, end = intervals[0]
+    for next_start, next_end in intervals[1:]:
+        if next_start > end:
+            total += end - start
+            start, end = next_start, next_end
+        else:
+            end = max(end, next_end)
+    return total + end - start
+
+
 def session_stats(dsh_home):
-    """Aggregate provider token usage and step timings from the dsh session logs."""
+    """Aggregate tokens and wall-clock timings from the dsh session logs.
+
+    A single request fans out into several session logs, and inside a batch the
+    child tool calls run in parallel, so adding per-call durations counts the same
+    wall-clock minute many times. Both figures are therefore unions of intervals
+    over one shared window: model time is the part of a step that no tool covered,
+    and tool time is when any tool was running. Their sum never exceeds the run.
+    """
     stats = {
-        "llm_calls": 0, "steps": 0, "tool_calls": 0,
+        "sessions": 0, "llm_calls": 0, "steps": 0, "tool_calls": 0,
         "input_tokens": 0, "output_tokens": 0, "cached_tokens": 0, "total_tokens": 0,
         "model_time_ms": 0, "tool_time_ms": 0, "first_response_ms": 0, "analytics_ok": 0,
     }
@@ -467,6 +491,9 @@ def session_stats(dsh_home):
     if logs[0].suffix == ".zstd" and not zstd:
         return stats
 
+    tool_spans = []
+    step_spans = []
+    timestamps = []
     for path in logs:
         if path.suffix == ".zstd":
             result = subprocess.run([zstd, "-dc", str(path)], capture_output=True, text=True,
@@ -477,11 +504,11 @@ def session_stats(dsh_home):
         else:
             text = path.read_text(encoding="utf-8", errors="replace")
 
+        recorded = False
         turn_start = 0
         first_response = 0
         step_starts = {}
         tool_starts = {}
-        step_tool_ms = {}
         for line in text.splitlines():
             try:
                 record = json.loads(line)
@@ -491,29 +518,26 @@ def session_stats(dsh_home):
             when = record.get("time") or 0
             data = record.get("data") or {}
             key = (data.get("turn"), data.get("step"))
+            if when:
+                timestamps.append(when)
+                recorded = True
             if kind == "turn/start":
                 turn_start = turn_start or when
             elif kind == "step/start":
                 stats["steps"] += 1
                 step_starts[key] = when
             elif kind == "step/end":
-                start = step_starts.get(key)
+                start = step_starts.pop(key, 0)
                 if start and when > start:
-                    busy = when - start
-                    # Tools can run in parallel, so their durations are subtracted
-                    # per step and clamped there; a global subtraction would go
-                    # negative and hide the model time entirely.
-                    stats["model_time_ms"] += max(busy - step_tool_ms.get(key, 0), 0)
+                    step_spans.append((start, when))
             elif kind == "tool/call":
                 stats["tool_calls"] += 1
-                tool_starts[data.get("callId")] = (when, key)
+                tool_starts[data.get("callId")] = when
             elif kind == "tool/result":
                 call_id = (data.get("message") or {}).get("toolCallId") or data.get("toolCallId")
-                entry = tool_starts.get(call_id)
-                if entry and when > entry[0]:
-                    delta = when - entry[0]
-                    stats["tool_time_ms"] += delta
-                    step_tool_ms[entry[1]] = step_tool_ms.get(entry[1], 0) + delta
+                start = tool_starts.get(call_id, 0)
+                if start and when > start:
+                    tool_spans.append((start, when))
             elif kind == "assistant/message":
                 usage = data.get("usage")
                 if isinstance(usage, dict):
@@ -524,7 +548,23 @@ def session_stats(dsh_home):
                     stats["total_tokens"] += int(usage.get("totalTokens") or 0)
                 if not first_response and turn_start:
                     first_response = when - turn_start
-        stats["first_response_ms"] = max(stats["first_response_ms"], first_response)
+        if recorded:
+            stats["sessions"] += 1
+            stats["first_response_ms"] = max(stats["first_response_ms"], first_response)
+
+    if timestamps:
+        low, high = min(timestamps), max(timestamps)
+        clip = lambda spans: [(max(start, low), min(end, high)) for start, end in spans if end > start]
+
+        def inside(spans):
+            return [(start, end) for start, end in clip(spans) if end > start]
+
+        wall = high - low
+        tool_time = merged_span(inside(tool_spans))
+        step_time = merged_span(inside(step_spans))
+        stats["tool_time_ms"] = tool_time
+        stats["model_time_ms"] = max(step_time - tool_time, 0)
+        stats["first_response_ms"] = min(stats["first_response_ms"], wall)
 
     stats["analytics_ok"] = 1 if stats["llm_calls"] else 0
     return stats
@@ -587,6 +627,12 @@ def open_results(path, append):
                 connection.execute(f"DROP TABLE IF EXISTS {table}")
             print("results: older schema detected, tables recreated")
         connection.executescript(SCHEMA)
+        # Columns added after a database was first created; failures mean they exist.
+        for column, kind in (("sessions", "INTEGER NOT NULL DEFAULT 0"),):
+            try:
+                connection.execute(f"ALTER TABLE runs ADD COLUMN {column} {kind}")
+            except sqlite3.OperationalError:
+                pass
         connection.commit()
     finally:
         connection.close()
@@ -730,6 +776,7 @@ def run_one(results_path, args, model, golden, key_sha, run_index, dsh, use_jail
         "f1": metrics["f1"],
         "category_hit": metrics["category_hit"],
         "llm_calls": stats["llm_calls"],
+        "sessions": stats["sessions"],
         "steps": stats["steps"],
         "tool_calls": stats["tool_calls"],
         "input_tokens": stats["input_tokens"],
@@ -757,11 +804,14 @@ def run_one(results_path, args, model, golden, key_sha, run_index, dsh, use_jail
     )
     print(
         f"[{model['id']}] analytics {stats['llm_calls']} calls, {stats['steps']} steps, "
-        f"{stats['tool_calls']} tools | tokens in={format_count(stats['input_tokens'])} "
+        f"{stats['tool_calls']} tools across {stats['sessions']} sessions | "
+        f"tokens in={format_count(stats['input_tokens'])} "
         f"out={format_count(stats['output_tokens'])} cache={format_count(stats['cached_tokens'])} "
         f"total={format_count(stats['total_tokens'])} "
-        f"({format_count(tokens_per_finding)}/tp) | model={format_duration(stats['model_time_ms'])} "
-        f"tools={format_duration(stats['tool_time_ms'])} first={format_duration(stats['first_response_ms'])}",
+        f"({format_count(tokens_per_finding)}/tp) | "
+        f"model={format_duration(stats['model_time_ms'])} "
+        f"tools={format_duration(stats['tool_time_ms'])} of {format_duration(duration * 1000)} "
+        f"first={format_duration(stats['first_response_ms'])}",
         flush=True,
     )
     if args.clean:
