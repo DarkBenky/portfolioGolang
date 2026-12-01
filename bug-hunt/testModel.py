@@ -1,0 +1,826 @@
+#!/usr/bin/env python3
+"""Run the bug-hunt audit with a local model through dsh and score the result.
+
+    python3 bug-hunt/testModel.py --dry-run
+    python3 bug-hunt/testModel.py --smoke --model ornith-1.5-9b
+    python3 bug-hunt/testModel.py --model qwen3.8-flash-next-iq3_s --runs 2
+    python3 bug-hunt/testModel.py
+
+Each model gets a fresh source copy and its own dsh session. The session runs
+inside a bubblewrap jail where the real repository is masked: no git history, no
+answer key, no previous results. Results land in bug-hunt/results.db, which is
+deleted before the first run unless --append is given.
+"""
+
+import argparse
+import json
+import os
+import re
+import shutil
+import signal
+import sqlite3
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+from datetime import datetime, timezone
+from hashlib import sha256
+from pathlib import Path
+
+HARNESS_VERSION = 2
+REPO_ROOT = Path(__file__).resolve().parents[1]
+BUG_HUNT = REPO_ROOT / "bug-hunt"
+DEFAULT_KEY = BUG_HUNT / "solution" / "solution.txt"
+DEFAULT_RESULTS = BUG_HUNT / "results.db"
+DEFAULT_RUNS = BUG_HUNT / ".runs"
+
+BASH_TIMEOUT_MS = 1800000
+PREFLIGHT_TIMEOUT_S = 300
+OUTPUT_LIMIT = 40000
+
+MODELS = [
+    {
+        "id": "qwen3.8-flash-next-iq3_s",
+        "name": "qwen3.8-flash-next-iq3_s (Local)",
+        "url": "http://localhost:8013/v1/chat/completions",
+        "maxInputTokens": 262144,
+        "maxOutputTokens": 64000,
+    },
+    {
+        "id": "deepseek-v4.1-flash-proxy",
+        "name": "deepseek flash v4.1 (proxy)",
+        "url": "http://localhost:8013/ds/v1/chat/completions",
+        "maxInputTokens": 655360,
+        "maxOutputTokens": 393216,
+    },
+    {
+        "id": "ornith-1.5-9b",
+        "name": "Ornith-1.5-9B FIM+chat (Local small)",
+        "url": "http://localhost:8013/small/v1/chat/completions",
+        "maxInputTokens": 262144,
+        "maxOutputTokens": 64000,
+    },
+]
+
+AUDIT_TASK = (
+    "Read bug-hunt/PROMPT.md and bug-hunt/CATEGORIES.md, then follow them exactly: "
+    "audit this repository for defects and write every finding to "
+    "bug-hunt/solution/solution.txt. Do not modify any other file."
+)
+SMOKE_TASK = "Reply with the single word OK. Do not use any tools."
+
+SKIP_DIR_NAMES = {
+    ".git", ".github", "__pycache__", "node_modules", "venv", "wandb", "wandb_runs",
+    "logs", "visualizations", ".runs", ".mypy_cache", ".pytest_cache",
+}
+SKIP_RELATIVE = {
+    "internal/webui/assets",
+    "bug-hunt/solution",
+    "bug-hunt/.runs",
+}
+SKIP_FILE_NAMES = {
+    "results.db", "results.db-wal", "results.db-shm", "testModel.py",
+    "tokenizer.json", "portfolio", "main",
+}
+SKIP_SUFFIXES = (
+    ".db", ".db-wal", ".db-shm", ".duckdb", ".duckdb.wal", ".wal", ".tmp", ".csv",
+    ".pt", ".gob", ".pyc", ".png", ".jpg", ".jpeg", ".gif", ".woff", ".woff2",
+)
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    harness_version INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    model_id TEXT NOT NULL,
+    model_name TEXT,
+    model_url TEXT NOT NULL,
+    started_at TEXT NOT NULL,
+    finished_at TEXT,
+    duration_s REAL,
+    exit_code INTEGER,
+    timed_out INTEGER NOT NULL DEFAULT 0,
+    key_sha TEXT,
+    golden_total INTEGER,
+    reported_total INTEGER,
+    raw_lines INTEGER NOT NULL DEFAULT 0,
+    duplicates INTEGER NOT NULL DEFAULT 0,
+    true_positives INTEGER,
+    false_positives INTEGER,
+    false_negatives INTEGER,
+    exact_matches INTEGER NOT NULL DEFAULT 0,
+    near_matches INTEGER NOT NULL DEFAULT 0,
+    category_mismatches INTEGER NOT NULL DEFAULT 0,
+    precision REAL,
+    recall REAL,
+    f1 REAL,
+    category_hit REAL,
+    llm_calls INTEGER NOT NULL DEFAULT 0,
+    steps INTEGER NOT NULL DEFAULT 0,
+    tool_calls INTEGER NOT NULL DEFAULT 0,
+    input_tokens INTEGER NOT NULL DEFAULT 0,
+    output_tokens INTEGER NOT NULL DEFAULT 0,
+    cached_tokens INTEGER NOT NULL DEFAULT 0,
+    total_tokens INTEGER NOT NULL DEFAULT 0,
+    tokens_per_finding REAL NOT NULL DEFAULT 0,
+    model_time_ms INTEGER NOT NULL DEFAULT 0,
+    tool_time_ms INTEGER NOT NULL DEFAULT 0,
+    first_response_ms INTEGER NOT NULL DEFAULT 0,
+    analytics_ok INTEGER NOT NULL DEFAULT 0,
+    sandbox TEXT,
+    task TEXT,
+    stdout TEXT,
+    stderr TEXT
+);
+CREATE TABLE IF NOT EXISTS findings (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id INTEGER NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+    category TEXT NOT NULL,
+    path TEXT NOT NULL,
+    line_start INTEGER NOT NULL,
+    line_end INTEGER NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    matched INTEGER NOT NULL DEFAULT 0,
+    category_ok INTEGER NOT NULL DEFAULT 0,
+    match_kind TEXT NOT NULL DEFAULT 'miss'
+);
+CREATE TABLE IF NOT EXISTS categories (
+    run_id INTEGER NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+    category TEXT NOT NULL,
+    golden INTEGER NOT NULL DEFAULT 0,
+    reported INTEGER NOT NULL,
+    matched INTEGER NOT NULL,
+    PRIMARY KEY (run_id, category)
+);
+CREATE INDEX IF NOT EXISTS idx_findings_run ON findings(run_id);
+"""
+
+
+def yaml_str(value):
+    return json.dumps(value, ensure_ascii=False)
+
+
+def normalize_path(value):
+    value = value.strip().replace("\\", "/")
+    while value.startswith("./"):
+        value = value[2:]
+    return value.lstrip("/").casefold()
+
+
+def load_categories():
+    try:
+        text = (BUG_HUNT / "CATEGORIES.md").read_text(encoding="utf-8")
+    except OSError:
+        return set()
+    return set(re.findall(r"^\|\s*`([A-Z_]+)`\s*\|", text, re.MULTILINE))
+
+
+def parse_findings(text):
+    findings = []
+    seen = set()
+    raw_lines = 0
+    duplicates = 0
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or line.startswith("```"):
+            continue
+        parts = [part.strip() for part in line.split("|", 4)]
+        if len(parts) != 5:
+            continue
+        raw_lines += 1
+        category, path, start, end, description = parts
+        if not category or not path:
+            continue
+        try:
+            line_start, line_end = int(start), int(end)
+        except ValueError:
+            continue
+        if line_start <= 0 or line_end < line_start:
+            continue
+        key = (normalize_path(path), line_start, line_end)
+        if key in seen:
+            duplicates += 1
+            continue
+        seen.add(key)
+        findings.append({
+            "category": category.upper(),
+            "path": path,
+            "start": line_start,
+            "end": line_end,
+            "description": description,
+            "matched": False,
+            "category_ok": False,
+            "match_kind": "miss",
+        })
+    return findings, raw_lines, duplicates
+
+
+def score(reported, golden, tolerance):
+    used = [False] * len(golden)
+    for finding in reported:
+        path = normalize_path(finding["path"])
+        for index, expected in enumerate(golden):
+            if used[index] or normalize_path(expected["path"]) != path:
+                continue
+            if finding["start"] <= expected["end"] + tolerance and expected["start"] <= finding["end"] + tolerance:
+                used[index] = True
+                finding["matched"] = True
+                finding["category_ok"] = finding["category"] == expected["category"]
+                finding["match_kind"] = (
+                    "exact" if finding["start"] == expected["start"] and finding["end"] == expected["end"]
+                    else "near"
+                )
+                break
+    true_positives = sum(1 for finding in reported if finding["matched"])
+    false_positives = len(reported) - true_positives
+    false_negatives = len(golden) - true_positives
+    precision = true_positives / len(reported) if reported else 0.0
+    recall = true_positives / len(golden) if golden else 0.0
+    f1 = 2 * precision * recall / (precision + recall) if precision + recall else 0.0
+    category_hit = (
+        sum(1 for finding in reported if finding["category_ok"]) / true_positives
+        if true_positives else 0.0
+    )
+    return {
+        "true_positives": true_positives,
+        "false_positives": false_positives,
+        "false_negatives": false_negatives,
+        "precision": round(precision, 4),
+        "recall": round(recall, 4),
+        "f1": round(f1, 4),
+        "category_hit": round(category_hit, 4),
+    }
+
+
+def build_ignore():
+    root = REPO_ROOT
+
+    def ignore(directory, names):
+        directory_path = Path(directory)
+        try:
+            relative_dir = directory_path.resolve().relative_to(root).as_posix()
+        except ValueError:
+            relative_dir = "."
+        ignored = []
+        for name in names:
+            relative = name if relative_dir == "." else f"{relative_dir}/{name}"
+            if relative in SKIP_RELATIVE:
+                ignored.append(name)
+                continue
+            if (directory_path / name).is_dir():
+                if name in SKIP_DIR_NAMES:
+                    ignored.append(name)
+                continue
+            if name in SKIP_FILE_NAMES or name.endswith(SKIP_SUFFIXES):
+                ignored.append(name)
+        return ignored
+
+    return ignore
+
+
+def prepare_sandbox(sandbox):
+    shutil.copytree(REPO_ROOT, sandbox, ignore=build_ignore(),
+                    symlinks=False, ignore_dangling_symlinks=True)
+    solution = sandbox / "bug-hunt" / "solution"
+    solution.mkdir(parents=True, exist_ok=True)
+    for name in ("solution.txt",):
+        stale = solution / name
+        if stale.exists():
+            stale.unlink()
+    for name in (".home", ".dsh", ".tmp", ".cache"):
+        (sandbox / name).mkdir(parents=True, exist_ok=True)
+    (sandbox / "bug-hunt" / ".runs").mkdir(parents=True, exist_ok=True)
+
+
+def write_overlay(path, model):
+    base_url = model["url"]
+    if base_url.endswith("/chat/completions"):
+        base_url = base_url[: -len("/chat/completions")]
+    lines = [
+        "- id: llm-pi-ai",
+        "  config:",
+        "    providers:",
+        "      local-eval:",
+        "        api: openai-completions",
+        "        apiKeyEnv: LOCAL_LLM_KEY",
+        f"        baseURL: {yaml_str(base_url)}",
+        "        compat:",
+        "          supportsDeveloperRole: false",
+        "          maxTokensField: max_tokens",
+        "        models:",
+        f"          - id: {yaml_str(model['id'])}",
+    ]
+    if model.get("maxInputTokens"):
+        lines.append(f"            contextWindow: {int(model['maxInputTokens'])}")
+    if model.get("maxOutputTokens"):
+        lines.append(f"            maxTokens: {int(model['maxOutputTokens'])}")
+    lines += [
+        "- id: agent-default-model",
+        "  config:",
+        "    provider: local-eval",
+        f"    model: {yaml_str(model['id'])}",
+        "- id: session-log-deepseek",
+        "  disabled: true",
+        "- id: session-title-llm",
+        "  disabled: true",
+        "- id: bash-sandbox",
+        "  config:",
+        f"    timeoutMs: {BASH_TIMEOUT_MS}",
+    ]
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def go_module_cache():
+    found = shutil.which("go")
+    if not found:
+        return ""
+    try:
+        result = subprocess.run([found, "env", "GOMODCACHE"], capture_output=True, text=True, check=False)
+    except OSError:
+        return ""
+    return result.stdout.strip()
+
+
+def child_env(sandbox, parent_runs):
+    env = {
+        "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
+        "LANG": os.environ.get("LANG", "C.UTF-8"),
+        "TERM": "dumb",
+        "NO_COLOR": "1",
+        "HOME": str(sandbox / ".home"),
+        "DSH_HOME": str(sandbox / ".dsh"),
+        "TMPDIR": str(sandbox / ".tmp"),
+        "GOCACHE": str(sandbox / ".cache" / "go-build"),
+        "GOTMPDIR": str(sandbox / ".tmp"),
+        "GIT_CEILING_DIRECTORIES": str(parent_runs),
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_CONFIG_SYSTEM": os.devnull,
+        "GIT_TERMINAL_PROMPT": "0",
+        "DSH_PERMISSION_MODE": "workspace-write",
+        "LOCAL_LLM_KEY": "local-eval",
+    }
+    cache = go_module_cache()
+    if cache:
+        env["GOMODCACHE"] = cache
+    return env
+
+
+def jail_available():
+    if not shutil.which("bwrap"):
+        return False
+    probe = subprocess.run(
+        ["bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp",
+         "--unshare-pid", "--die-with-parent", "--chdir", "/tmp", "true"],
+        capture_output=True, check=False,
+    )
+    return probe.returncode == 0
+
+
+def dsh_command(dsh, sandbox, overlay, task, use_jail, parent_runs):
+    inner = [dsh, "--profile", "headless", "--patch", str(overlay), task]
+    if not use_jail:
+        return inner
+    return [
+        "bwrap",
+        "--ro-bind", "/", "/",
+        "--dev", "/dev",
+        "--proc", "/proc",
+        "--tmpfs", "/tmp",
+        "--tmpfs", str(REPO_ROOT),
+        "--tmpfs", str(parent_runs),
+        "--bind", str(sandbox), str(sandbox),
+        "--unshare-pid",
+        "--die-with-parent",
+        "--chdir", str(sandbox),
+    ] + inner
+
+
+def run_process(command, cwd, env, timeout):
+    started = time.monotonic()
+    process = subprocess.Popen(
+        command, cwd=str(cwd), env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        text=True, errors="replace", start_new_session=True,
+    )
+    timed_out = False
+    try:
+        stdout, stderr = process.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        stdout, stderr = process.communicate()
+    return process.returncode, stdout or "", stderr or "", timed_out, time.monotonic() - started
+
+
+def session_stats(sandbox):
+    """Aggregate provider token usage and step timings from the dsh session logs."""
+    stats = {
+        "llm_calls": 0, "steps": 0, "tool_calls": 0,
+        "input_tokens": 0, "output_tokens": 0, "cached_tokens": 0, "total_tokens": 0,
+        "model_time_ms": 0, "tool_time_ms": 0, "first_response_ms": 0, "analytics_ok": 0,
+    }
+    dsh_home = sandbox / ".dsh"
+    if not dsh_home.is_dir():
+        return stats
+    zstd = shutil.which("zstd")
+    logs = sorted(dsh_home.rglob("session.v4.jsonl.zstd")) or sorted(dsh_home.rglob("session.v4.jsonl"))
+    if not logs:
+        return stats
+    if logs[0].suffix == ".zstd" and not zstd:
+        return stats
+
+    for path in logs:
+        if path.suffix == ".zstd":
+            result = subprocess.run([zstd, "-dc", str(path)], capture_output=True, text=True,
+                                    errors="replace", check=False)
+            if result.returncode != 0:
+                continue
+            text = result.stdout
+        else:
+            text = path.read_text(encoding="utf-8", errors="replace")
+
+        turn_start = 0
+        first_response = 0
+        step_starts = {}
+        tool_starts = {}
+        for line in text.splitlines():
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            kind = record.get("type")
+            when = record.get("time") or 0
+            data = record.get("data") or {}
+            if kind == "turn/start":
+                turn_start = turn_start or when
+            elif kind == "step/start":
+                stats["steps"] += 1
+                step_starts[(data.get("turn"), data.get("step"))] = when
+            elif kind == "step/end":
+                start = step_starts.get((data.get("turn"), data.get("step")))
+                if start and when > start:
+                    stats["model_time_ms"] += when - start
+            elif kind == "tool/call":
+                stats["tool_calls"] += 1
+                tool_starts[data.get("callId")] = when
+            elif kind == "tool/result":
+                call_id = (data.get("message") or {}).get("toolCallId") or data.get("toolCallId")
+                start = tool_starts.get(call_id)
+                if start and when > start:
+                    stats["tool_time_ms"] += when - start
+            elif kind == "assistant/message":
+                usage = data.get("usage")
+                if isinstance(usage, dict):
+                    stats["llm_calls"] += 1
+                    stats["input_tokens"] += int(usage.get("inputTokens") or 0)
+                    stats["output_tokens"] += int(usage.get("outputTokens") or 0)
+                    stats["cached_tokens"] += int(usage.get("cacheReadTokens") or 0)
+                    stats["total_tokens"] += int(usage.get("totalTokens") or 0)
+                if not first_response and turn_start:
+                    first_response = when - turn_start
+        stats["first_response_ms"] = max(stats["first_response_ms"], first_response)
+
+    stats["model_time_ms"] = max(stats["model_time_ms"] - stats["tool_time_ms"], 0)
+    stats["analytics_ok"] = 1 if stats["llm_calls"] else 0
+    return stats
+
+
+def preflight(model):
+    payload = json.dumps({
+        "model": model["id"],
+        "max_tokens": 8,
+        "messages": [{"role": "user", "content": "Reply with OK."}],
+    }).encode()
+    request = urllib.request.Request(model["url"], data=payload,
+                                     headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(request, timeout=PREFLIGHT_TIMEOUT_S) as response:
+            response.read(256)
+            return True, f"http {response.status}"
+    except urllib.error.HTTPError as error:
+        return False, f"http {error.code} {error.read()[:200].decode('utf-8', 'replace')}"
+    except Exception as error:
+        return False, f"{type(error).__name__}: {error}"
+
+
+def open_results(path, append):
+    if not append:
+        for suffix in ("", "-wal", "-shm"):
+            candidate = Path(str(path) + suffix)
+            if candidate.exists():
+                candidate.unlink()
+    connection = sqlite3.connect(path)
+    existing = {row[1] for row in connection.execute("PRAGMA table_info(findings)")}
+    if existing and "match_kind" not in existing:
+        for table in ("categories", "findings", "runs"):
+            connection.execute(f"DROP TABLE IF EXISTS {table}")
+        print("results: older schema detected, tables recreated")
+    connection.executescript(SCHEMA)
+    connection.commit()
+    return connection
+
+
+def insert_run(connection, run, golden):
+    findings = run.pop("_findings")
+    columns = ", ".join(run.keys())
+    placeholders = ", ".join("?" for _ in run)
+    cursor = connection.execute(f"INSERT INTO runs ({columns}) VALUES ({placeholders})", list(run.values()))
+    run_id = cursor.lastrowid
+    connection.executemany(
+        "INSERT INTO findings (run_id, category, path, line_start, line_end, description,"
+        " matched, category_ok, match_kind) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        [(run_id, finding["category"], finding["path"], finding["start"], finding["end"],
+          finding["description"], int(finding["matched"]), int(finding["category_ok"]),
+          finding["match_kind"])
+         for finding in findings],
+    )
+    counts = {}
+    for finding in findings:
+        bucket = counts.setdefault(finding["category"], [0, 0])
+        bucket[0] += 1
+        bucket[1] += int(finding["matched"])
+    golden_counts = {}
+    for expected in golden:
+        golden_counts[expected["category"]] = golden_counts.get(expected["category"], 0) + 1
+    rows = []
+    for category in sorted(set(counts) | set(golden_counts)):
+        reported_count, matched_count = counts.get(category, [0, 0])
+        rows.append((run_id, category, golden_counts.get(category, 0), reported_count, matched_count))
+    connection.executemany(
+        "INSERT OR REPLACE INTO categories (run_id, category, golden, reported, matched)"
+        " VALUES (?, ?, ?, ?, ?)",
+        rows,
+    )
+    connection.commit()
+    return run_id
+
+
+def now_iso():
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def base_run(model, key_sha, golden, task):
+    return {
+        "harness_version": HARNESS_VERSION,
+        "model_id": model["id"],
+        "model_name": model.get("name", ""),
+        "model_url": model["url"],
+        "key_sha": key_sha,
+        "golden_total": len(golden),
+        "task": task,
+    }
+
+
+def run_one(connection, args, model, golden, key_sha, run_index, dsh, use_jail):
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    safe_id = re.sub(r"[^A-Za-z0-9._-]+", "-", model["id"])[:40]
+    sandbox = args.work_root / f"{stamp}-{safe_id}-r{run_index}"
+    if sandbox.exists():
+        shutil.rmtree(sandbox)
+    prepare_sandbox(sandbox)
+
+    overlay = sandbox / "eval-overlay.yml"
+    write_overlay(overlay, model)
+    task = args.task or (SMOKE_TASK if args.smoke else AUDIT_TASK)
+    command = dsh_command(dsh, sandbox, overlay, task, use_jail, args.work_root)
+    env = child_env(sandbox, args.work_root)
+
+    if args.dry_run:
+        print(f"sandbox: {sandbox}")
+        print(f"overlay: {overlay}")
+        print("command:", " ".join(command))
+        return True
+
+    started_at = now_iso()
+    print(f"[{model['id']}] dsh session started in {sandbox}", flush=True)
+    exit_code, stdout, stderr, timed_out, duration = run_process(command, sandbox, env, args.timeout)
+
+    solution = sandbox / "bug-hunt" / "solution" / "solution.txt"
+    if not solution.exists() and (sandbox / "solution.txt").exists():
+        solution = sandbox / "solution.txt"
+    reported_text = solution.read_text(encoding="utf-8", errors="replace") if solution.exists() else ""
+    reported, raw_lines, duplicates = ([], 0, 0) if args.smoke else parse_findings(reported_text)
+    metrics = score(reported, golden, args.line_tolerance)
+    stats = session_stats(sandbox)
+    exact_matches = sum(1 for finding in reported if finding["match_kind"] == "exact")
+    near_matches = sum(1 for finding in reported if finding["match_kind"] == "near")
+    category_mismatches = sum(1 for finding in reported if finding["matched"] and not finding["category_ok"])
+    tokens_per_finding = (
+        round(stats["total_tokens"] / metrics["true_positives"], 1)
+        if metrics["true_positives"] else 0.0
+    )
+
+    run = base_run(model, key_sha, golden, task)
+    run.update({
+        "kind": "smoke" if args.smoke else "eval",
+        "started_at": started_at,
+        "finished_at": now_iso(),
+        "duration_s": round(duration, 1),
+        "exit_code": exit_code,
+        "timed_out": int(timed_out),
+        "reported_total": len(reported),
+        "raw_lines": raw_lines,
+        "duplicates": duplicates,
+        "true_positives": metrics["true_positives"],
+        "false_positives": metrics["false_positives"],
+        "false_negatives": metrics["false_negatives"],
+        "exact_matches": exact_matches,
+        "near_matches": near_matches,
+        "category_mismatches": category_mismatches,
+        "precision": metrics["precision"],
+        "recall": metrics["recall"],
+        "f1": metrics["f1"],
+        "category_hit": metrics["category_hit"],
+        "llm_calls": stats["llm_calls"],
+        "steps": stats["steps"],
+        "tool_calls": stats["tool_calls"],
+        "input_tokens": stats["input_tokens"],
+        "output_tokens": stats["output_tokens"],
+        "cached_tokens": stats["cached_tokens"],
+        "total_tokens": stats["total_tokens"],
+        "tokens_per_finding": tokens_per_finding,
+        "model_time_ms": stats["model_time_ms"],
+        "tool_time_ms": stats["tool_time_ms"],
+        "first_response_ms": stats["first_response_ms"],
+        "analytics_ok": stats["analytics_ok"],
+        "sandbox": str(sandbox),
+        "stdout": stdout[-OUTPUT_LIMIT:],
+        "stderr": stderr[-OUTPUT_LIMIT:],
+        "_findings": reported,
+    })
+    run_id = insert_run(connection, run, golden)
+
+    status = "timeout" if timed_out else f"exit {exit_code}"
+    print(
+        f"[{model['id']}] run {run_id} {status} in {duration:.0f}s | "
+        f"tp={metrics['true_positives']} fp={metrics['false_positives']} fn={metrics['false_negatives']} "
+        f"precision={metrics['precision']:.3f} recall={metrics['recall']:.3f} f1={metrics['f1']:.3f} | "
+        f"exact={exact_matches} near={near_matches} cat_miss={category_mismatches}",
+        flush=True,
+    )
+    print(
+        f"[{model['id']}] analytics {stats['llm_calls']} calls, {stats['steps']} steps, "
+        f"{stats['tool_calls']} tools | tokens in={stats['input_tokens']} out={stats['output_tokens']} "
+        f"cache={stats['cached_tokens']} total={stats['total_tokens']} "
+        f"({tokens_per_finding:.0f}/tp) | model={stats['model_time_ms'] / 1000:.1f}s "
+        f"tools={stats['tool_time_ms'] / 1000:.1f}s first={stats['first_response_ms'] / 1000:.1f}s",
+        flush=True,
+    )
+    if args.clean:
+        shutil.rmtree(sandbox, ignore_errors=True)
+    return exit_code == 0 and not timed_out
+
+
+def score_file(connection, args, path, golden, key_sha):
+    reported, raw_lines, duplicates = parse_findings(Path(path).read_text(encoding="utf-8", errors="replace"))
+    metrics = score(reported, golden, args.line_tolerance)
+    model = {"id": args.model_name or "manual", "name": "scored file", "url": str(path)}
+    run = base_run(model, key_sha, golden, f"score {path}")
+    run.update({
+        "kind": "manual",
+        "started_at": now_iso(),
+        "finished_at": now_iso(),
+        "duration_s": 0.0,
+        "exit_code": 0,
+        "timed_out": 0,
+        "reported_total": len(reported),
+        "raw_lines": raw_lines,
+        "duplicates": duplicates,
+        "true_positives": metrics["true_positives"],
+        "false_positives": metrics["false_positives"],
+        "false_negatives": metrics["false_negatives"],
+        "exact_matches": sum(1 for finding in reported if finding["match_kind"] == "exact"),
+        "near_matches": sum(1 for finding in reported if finding["match_kind"] == "near"),
+        "category_mismatches": sum(1 for finding in reported
+                                   if finding["matched"] and not finding["category_ok"]),
+        "precision": metrics["precision"],
+        "recall": metrics["recall"],
+        "f1": metrics["f1"],
+        "category_hit": metrics["category_hit"],
+        "sandbox": "",
+        "stdout": "",
+        "stderr": "",
+        "_findings": reported,
+    })
+    run_id = insert_run(connection, run, golden)
+    print(
+        f"scored {path}: run {run_id} tp={metrics['true_positives']} fp={metrics['false_positives']} "
+        f"fn={metrics['false_negatives']} precision={metrics['precision']:.3f} "
+        f"recall={metrics['recall']:.3f} f1={metrics['f1']:.3f}",
+        flush=True,
+    )
+
+
+def select_models(args):
+    if args.model_url:
+        if not args.model_name:
+            raise SystemExit("--model-url needs --model-name")
+        return [{"id": args.model_name, "name": args.model_name, "url": args.model_url}]
+    models = MODELS
+    if args.models_json:
+        models = json.loads(Path(args.models_json).read_text(encoding="utf-8"))
+    if args.model:
+        wanted = set(args.model)
+        selected = [model for model in models if model["id"] in wanted]
+        missing = wanted - {model["id"] for model in selected}
+        if missing:
+            raise SystemExit(f"unknown model id: {', '.join(sorted(missing))}")
+        models = selected
+    return models
+
+
+def parse_args():
+    parser = argparse.ArgumentParser(description="Run the bug-hunt audit with local models and score it.")
+    parser.add_argument("--model", action="append", help="model id to run (repeatable, default all)")
+    parser.add_argument("--models-json", help="JSON list of model entries")
+    parser.add_argument("--model-url", help="ad-hoc model chat completions URL")
+    parser.add_argument("--model-name", help="id for the ad-hoc model")
+    parser.add_argument("--key", default=str(DEFAULT_KEY), help="golden findings file")
+    parser.add_argument("--results", default=str(DEFAULT_RESULTS), help="SQLite results database")
+    parser.add_argument("--work-root", default=str(DEFAULT_RUNS), help="parent directory for sandboxes")
+    parser.add_argument("--timeout", type=float, default=5400, help="seconds per dsh session")
+    parser.add_argument("--line-tolerance", type=int, default=0, help="extra lines allowed when matching")
+    parser.add_argument("--runs", type=int, default=1, help="sessions per model")
+    parser.add_argument("--task", help="override the task text")
+    parser.add_argument("--append", action="store_true", help="keep existing results.db instead of deleting it")
+    parser.add_argument("--clean", action="store_true", help="delete each sandbox after scoring")
+    parser.add_argument("--no-jail", action="store_true", help="run without bubblewrap (weaker isolation)")
+    parser.add_argument("--smoke", action="store_true", help="verify model wiring with a trivial task")
+    parser.add_argument("--score", metavar="FILE", help="score an existing findings file, no session")
+    parser.add_argument("--dry-run", action="store_true", help="prepare sandboxes and print commands only")
+    return parser.parse_args()
+
+
+def main():
+    args = parse_args()
+    args.work_root = Path(args.work_root).resolve()
+    args.work_root.mkdir(parents=True, exist_ok=True)
+
+    key_path = Path(args.key)
+    if not key_path.exists():
+        raise SystemExit(f"golden file not found: {key_path}")
+    key_text = key_path.read_text(encoding="utf-8")
+    golden, _, _ = parse_findings(key_text)
+    if not golden:
+        raise SystemExit(f"no findings parsed from {key_path}")
+    key_sha = sha256(key_text.encode()).hexdigest()[:16]
+
+    connection = open_results(args.results, args.append)
+    try:
+        print(f"results: {args.results} (fresh)" if not args.append
+              else f"results: {args.results} (append)")
+        print(f"golden: {key_path} sha={key_sha} findings={len(golden)}")
+
+        if args.score:
+            score_file(connection, args, args.score, golden, key_sha)
+            return 0
+
+        models = select_models(args)
+        if not models:
+            raise SystemExit("no models selected")
+
+        dsh = shutil.which("dsh")
+        if not dsh:
+            raise SystemExit("dsh not found on PATH")
+        use_jail = not args.no_jail and jail_available()
+        if not use_jail and not args.no_jail:
+            print("warning: bubblewrap unavailable, falling back to env isolation", flush=True)
+
+        failures = 0
+        for model in models:
+            if args.dry_run:
+                run_one(connection, args, model, golden, key_sha, 1, dsh, use_jail)
+                continue
+            ok, detail = preflight(model)
+            if not ok:
+                print(f"[{model['id']}] preflight failed: {detail}", flush=True)
+                failures += 1
+                continue
+            for run_index in range(1, max(1, args.runs) + 1):
+                if not run_one(connection, args, model, golden, key_sha, run_index, dsh, use_jail):
+                    failures += 1
+
+        rows = connection.execute(
+            "SELECT model_id, id, true_positives, false_positives, false_negatives, precision,"
+            " recall, f1, category_hit, exact_matches, near_matches, total_tokens, duration_s,"
+            " model_time_ms, tool_time_ms, exit_code FROM runs ORDER BY id"
+        ).fetchall()
+        if rows:
+            print("\nmodel                             run  tp   fp   fn   prec  recall     f1  "
+                  " cat exact near   tokens  wall  model  tools exit")
+            for (model_id, run_id, tp, fp, fn, precision, recall, f1, category_hit,
+                 exact_matches, near_matches, total_tokens, duration, model_ms, tool_ms, exit_code) in rows:
+                print(f"{model_id[:32]:32} {run_id:4} {tp:3} {fp:4} {fn:4} "
+                      f"{precision:6.3f} {recall:6.3f} {f1:6.3f} {category_hit:5.2f} "
+                      f"{exact_matches:5} {near_matches:4} {total_tokens:8} "
+                      f"{duration:5.0f}s {model_ms / 1000:5.0f}s {tool_ms / 1000:5.0f}s {exit_code:4}")
+        return 0 if failures == 0 else 1
+    finally:
+        connection.close()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

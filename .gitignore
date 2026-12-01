@@ -29,3 +29,7 @@ extractText/*.csv
 dataGeneration
 dataGeneratio
 frontend/example.xml
+
+# bug-hunt eval artifacts
+bug-hunt/.runs/
+!bug-hunt/results.db
