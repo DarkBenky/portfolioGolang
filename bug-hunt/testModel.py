@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Run the bug-hunt audit with a local model through dsh and score the result.
 
+    python3 bug-hunt/testModel.py --preflight-only
     python3 bug-hunt/testModel.py --dry-run
     python3 bug-hunt/testModel.py --smoke --model ornith-1.5-9b
     python3 bug-hunt/testModel.py --model qwen3.8-flash-next-iq3_s --runs 2
@@ -9,7 +10,8 @@
 Each model gets a fresh source copy and its own dsh session. The session runs
 inside a bubblewrap jail where the real repository is masked: no git history, no
 answer key, no previous results. Results land in bug-hunt/results.db, which is
-deleted before the first run unless --append is given.
+deleted before the first run unless --append is given. A model that reports 503
+while it loads is waited for instead of failing the run.
 """
 
 import argparse
@@ -488,22 +490,42 @@ def session_stats(sandbox):
     return stats
 
 
-def preflight(model):
+TRANSIENT_STATUS = {502, 503, 504}
+
+
+def preflight(model, wait_seconds, interval=5.0):
+    """Return (ready, detail), waiting while the endpoint reports a loading model."""
     payload = json.dumps({
         "model": model["id"],
         "max_tokens": 8,
         "messages": [{"role": "user", "content": "Reply with OK."}],
     }).encode()
-    request = urllib.request.Request(model["url"], data=payload,
-                                     headers={"Content-Type": "application/json"})
-    try:
-        with urllib.request.urlopen(request, timeout=PREFLIGHT_TIMEOUT_S) as response:
-            response.read(256)
-            return True, f"http {response.status}"
-    except urllib.error.HTTPError as error:
-        return False, f"http {error.code} {error.read()[:200].decode('utf-8', 'replace')}"
-    except Exception as error:
-        return False, f"{type(error).__name__}: {error}"
+    started = time.monotonic()
+    detail = "not attempted"
+    while True:
+        request = urllib.request.Request(model["url"], data=payload,
+                                         headers={"Content-Type": "application/json"})
+        attempt_started = time.monotonic()
+        try:
+            with urllib.request.urlopen(request, timeout=PREFLIGHT_TIMEOUT_S) as response:
+                response.read(256)
+                return True, f"http {response.status} after {time.monotonic() - started:.0f}s"
+        except urllib.error.HTTPError as error:
+            body = error.read()[:160].decode("utf-8", "replace").replace("\n", " ")
+            detail = f"http {error.code} {body}"
+            if error.code not in TRANSIENT_STATUS:
+                return False, detail
+        except Exception as error:
+            detail = f"{type(error).__name__}: {error}"
+        elapsed = time.monotonic() - started
+        if elapsed + interval > wait_seconds:
+            return False, f"{detail} (gave up after {elapsed:.0f}s)"
+        print(
+            f"[{model['id']}] not ready ({detail}); retrying in {interval:.0f}s "
+            f"[{elapsed:.0f}s/{wait_seconds:.0f}s]",
+            flush=True,
+        )
+        time.sleep(max(interval - (time.monotonic() - attempt_started), 1.0))
 
 
 def open_results(path, append):
@@ -742,6 +764,10 @@ def parse_args():
     parser.add_argument("--results", default=str(DEFAULT_RESULTS), help="SQLite results database")
     parser.add_argument("--work-root", default=str(DEFAULT_RUNS), help="parent directory for sandboxes")
     parser.add_argument("--timeout", type=float, default=5400, help="seconds per dsh session")
+    parser.add_argument("--preflight-wait", type=float, default=900,
+                        help="seconds to keep retrying while the model reports loading")
+    parser.add_argument("--preflight-interval", type=float, default=5, help="seconds between readiness probes")
+    parser.add_argument("--preflight-only", action="store_true", help="only check that the models answer, then exit")
     parser.add_argument("--line-tolerance", type=int, default=0, help="extra lines allowed when matching")
     parser.add_argument("--runs", type=int, default=1, help="sessions per model")
     parser.add_argument("--task", help="override the task text")
@@ -767,20 +793,28 @@ def main():
     if not golden:
         raise SystemExit(f"no findings parsed from {key_path}")
     key_sha = sha256(key_text.encode()).hexdigest()[:16]
+    print(f"golden: {key_path} sha={key_sha} findings={len(golden)}")
+
+    models = select_models(args)
+    if not models:
+        raise SystemExit("no models selected")
+
+    if args.preflight_only:
+        failures = 0
+        for model in models:
+            ok, detail = preflight(model, args.preflight_wait, args.preflight_interval)
+            print(f"[{model['id']}] {'ready' if ok else 'unavailable'}: {detail}", flush=True)
+            failures += 0 if ok else 1
+        return 0 if failures == 0 else 1
 
     connection = open_results(args.results, args.append)
     try:
         print(f"results: {args.results} (fresh)" if not args.append
               else f"results: {args.results} (append)")
-        print(f"golden: {key_path} sha={key_sha} findings={len(golden)}")
 
         if args.score:
             score_file(connection, args, args.score, golden, key_sha)
             return 0
-
-        models = select_models(args)
-        if not models:
-            raise SystemExit("no models selected")
 
         dsh = shutil.which("dsh")
         if not dsh:
@@ -794,7 +828,7 @@ def main():
             if args.dry_run:
                 run_one(connection, args, model, golden, key_sha, 1, dsh, use_jail)
                 continue
-            ok, detail = preflight(model)
+            ok, detail = preflight(model, args.preflight_wait, args.preflight_interval)
             if not ok:
                 print(f"[{model['id']}] preflight failed: {detail}", flush=True)
                 failures += 1

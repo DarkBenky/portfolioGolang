@@ -31,5 +31,6 @@ dataGeneratio
 frontend/example.xml
 
 # bug-hunt eval artifacts
+.runs/
 bug-hunt/.runs/
 !bug-hunt/results.db
