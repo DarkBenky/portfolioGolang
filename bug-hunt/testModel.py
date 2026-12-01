@@ -807,6 +807,18 @@ def main():
             failures += 0 if ok else 1
         return 0 if failures == 0 else 1
 
+    ready = []
+    if not args.dry_run and not args.score:
+        for model in models:
+            ok, detail = preflight(model, args.preflight_wait, args.preflight_interval)
+            print(f"[{model['id']}] {'ready' if ok else 'unavailable'}: {detail}", flush=True)
+            if ok:
+                ready.append(model)
+        if not ready:
+            print("no model answered, results.db left untouched", flush=True)
+            return 1
+        models = ready
+
     connection = open_results(args.results, args.append)
     try:
         print(f"results: {args.results} (fresh)" if not args.append
@@ -827,11 +839,6 @@ def main():
         for model in models:
             if args.dry_run:
                 run_one(connection, args, model, golden, key_sha, 1, dsh, use_jail)
-                continue
-            ok, detail = preflight(model, args.preflight_wait, args.preflight_interval)
-            if not ok:
-                print(f"[{model['id']}] preflight failed: {detail}", flush=True)
-                failures += 1
                 continue
             for run_index in range(1, max(1, args.runs) + 1):
                 if not run_one(connection, args, model, golden, key_sha, run_index, dsh, use_jail):
