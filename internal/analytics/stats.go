@@ -119,7 +119,7 @@ func AnnualizedVolatility(dailyReturns []float64) float64 {
 		diff := value - mean
 		variance += diff * diff
 	}
-	return math.Sqrt(variance/float64(len(dailyReturns))) * math.Sqrt(252) * 100
+	return math.Sqrt(variance/float64(len(dailyReturns))) * math.Sqrt(252)
 }
 
 func Calmar(cagr float64, maxDrawdown float64) float64 {

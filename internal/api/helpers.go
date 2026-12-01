@@ -21,8 +21,8 @@ func analyticsLookback(interval string) int64 {
 }
 
 func startOfToday() int64 {
-	now := time.Now().UTC()
-	return time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC).Unix()
+	now := time.Now()
+	return time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.Local).Unix()
 }
 
 // intervalBucket snaps a timestamp to the start of the chart bucket so daily sentiment

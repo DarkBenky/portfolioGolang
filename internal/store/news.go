@@ -55,7 +55,7 @@ func scanNews(scanner interface{ Scan(...any) error }) (News, error) {
 }
 
 func (d *DB) NewsForTicker(ticker string, limit int) ([]News, error) {
-	rows, err := d.Query(`SELECT `+newsColumns+` FROM news WHERE ticker = ? ORDER BY CAST(published_at AS INTEGER) DESC LIMIT ?`, ticker, limit)
+	rows, err := d.Query(`SELECT `+newsColumns+` FROM news WHERE ticker = ? ORDER BY CAST(published_at AS INTEGER) ASC LIMIT ?`, ticker, limit)
 	if err != nil {
 		return nil, err
 	}

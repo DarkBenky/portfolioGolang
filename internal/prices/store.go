@@ -370,7 +370,7 @@ func (s *Store) CloseSeries(ticker string, start, end int64) ([]float64, error) 
 }
 
 func (s *Store) SeriesWithDates(ticker string, start, end int64) ([]float64, []int64, error) {
-	rows, err := s.db.Query(`SELECT date, close FROM prices WHERE ticker = ? AND date >= ? AND date <= ? ORDER BY date`, ticker, start, end)
+	rows, err := s.db.Query(`SELECT date, close FROM prices WHERE ticker = ? AND date > ? AND date <= ? ORDER BY date`, ticker, start, end)
 	if err != nil {
 		return nil, nil, err
 	}

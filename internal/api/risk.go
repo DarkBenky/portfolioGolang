@@ -113,7 +113,7 @@ func (s *Server) getPortfolioRisk(c echo.Context) error {
 		WinRate:         analytics.Round(analytics.WinRate(returns), 1),
 		BestDay:         analytics.Round(analytics.Percentile(returns, 1)*100, 2),
 		WorstDay:        analytics.Round(analytics.Percentile(returns, 0)*100, 2),
-		Var95:           analytics.Round(analytics.Percentile(returns, 0.05)*100, 2),
+		Var95:           analytics.Round(analytics.Percentile(returns, 0.95)*100, 2),
 		Beta:            analytics.Round(beta, 2),
 		Alpha:           analytics.Round(alpha, 2),
 		Correlation:     analytics.Round(correlation, 2),

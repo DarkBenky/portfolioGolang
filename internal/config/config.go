@@ -52,7 +52,7 @@ func Load() Config {
 		GoPort:               envOr("BACKEND_GO_PORT", "8085"),
 		Salt:                 os.Getenv("SALT"),
 		JWTSecret:            os.Getenv("JWT_SECRET"),
-		JWTExpiry:            7 * 24 * time.Hour,
+		JWTExpiry:            24 * time.Hour,
 		DataDir:              envOr("DATA_DIR", "."),
 		SQLitePath:           envOr("SQLITE_PATH", "./portfolio.db"),
 		PriceDBPath:          envOr("PRICE_DB_PATH", "./prices.duckdb"),

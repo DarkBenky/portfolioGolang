@@ -205,11 +205,11 @@
           </div>
           <div class="snapshot-row">
             <span class="text-caption text-medium-emphasis">Money in</span>
-            <span class="text-body-2 text-success">{{ money(bank.total_in) }}</span>
+            <span class="text-body-2 text-error">{{ money(bank.total_in) }}</span>
           </div>
           <div class="snapshot-row">
             <span class="text-caption text-medium-emphasis">Money out</span>
-            <span class="text-body-2 text-error">{{ money(bank.total_out) }}</span>
+            <span class="text-body-2 text-success">{{ money(bank.total_out) }}</span>
           </div>
           <div class="snapshot-row">
             <span class="text-caption text-medium-emphasis">Net</span>

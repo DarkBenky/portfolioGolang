@@ -192,8 +192,8 @@ func UpdateExpense(expense Expense) (int, error) {
 		currentTime := time.Now()
 		expense.Date = currentTime.Format("2006-01-02")
 	}
-	query := `UPDATE expenses SET description = ?, amount = ?, category = ?, date = ? WHERE id = ? AND user_id = ?`
-	if _, err := db.Exec(query, expense.Description, expense.Amount, expense.Category, expense.Date, expense.ID, expense.UserID); err != nil {
+	query := `UPDATE expenses SET description = ?, amount = ?, category = ?, date = ? WHERE id = ?`
+	if _, err := db.Exec(query, expense.Description, expense.Amount, expense.Category, expense.Date, expense.ID); err != nil {
 		return 0, err
 	}
 	SaveUserMerchantCategory(expense.Description, expense.Category, expense.UserID)

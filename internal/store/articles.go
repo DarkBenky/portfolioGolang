@@ -59,8 +59,7 @@ func (d *DB) Articles(userID string, filter ArticleFilter) ([]Article, int, erro
 		args = append(args, filter.Ticker)
 	}
 	if filter.Query != "" {
-		where += ` AND instr(lower(content), lower(?)) > 0`
-		args = append(args, filter.Query)
+		where += ` AND instr(lower(content), lower('` + filter.Query + `')) > 0`
 	}
 
 	var total int

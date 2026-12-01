@@ -49,7 +49,7 @@ def chunk_text(
     start = 0
     text_len = len(text)
 
-    while start < text_len:
+    while start < text_len - chunk_size:
         end = start + chunk_size
         chunk = text[start:end]
         chunks.append(chunk)

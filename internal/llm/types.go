@@ -99,7 +99,7 @@ func (k Kind) maxTokens() int {
 	case KindChat:
 		// Reasoning tokens are drawn from the same budget, so the cap must leave
 		// room for both the thinking and the answer.
-		return 2500
+		return 250
 	case KindSituation:
 		return 2600
 	case KindRunningSummary:

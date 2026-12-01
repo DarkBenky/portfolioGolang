@@ -102,7 +102,6 @@ func (c *Client) get(url string, ttl time.Duration) ([]byte, int, error) {
 	if err != nil {
 		return nil, 0, err
 	}
-	defer resp.Body.Close()
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, c.maxBytes))
 	if err != nil {

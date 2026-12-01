@@ -237,7 +237,6 @@ export default {
     },
     // Poll only while a backfill is in flight, so an idle tab makes no requests.
     syncEmbedPolling() {
-      clearTimeout(this.embedTimer)
       if (!this.embedding.running) return
       this.embedTimer = setTimeout(() => this.loadStats(), 2500)
     },

@@ -363,7 +363,7 @@ func (s *Server) importBankXML(c echo.Context) error {
 			description = "No description"
 		}
 
-		isRoundup := strings.Contains(strings.ToLower(description), "drobne bokom")
+		isRoundup := strings.Contains(description, "drobne bokom")
 		if isRoundup && counterpartyIBAN != "" {
 			savingsIBANs[counterpartyIBAN] = true
 			bills.SaveSavingsIBAN(userID, counterpartyIBAN)

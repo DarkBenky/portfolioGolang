@@ -331,10 +331,6 @@ func (x *Indexer) Search(userID string, tickers []string, query string, limit in
 	if index == nil {
 		return nil, nil
 	}
-	terms := tokenize(query)
-	if len(terms) == 0 {
-		return nil, nil
-	}
 	tickerSet := map[string]bool{}
 	for _, ticker := range tickers {
 		tickerSet[ticker] = true
@@ -352,6 +348,7 @@ func (x *Indexer) Search(userID string, tickers []string, query string, limit in
 	const k1, b = 1.5, 0.75
 	results := make([]Result, 0, 32)
 	for i, chunk := range index.chunks {
+		terms := tokenize(query)
 		if chunk.UserID != "" && chunk.UserID != userID {
 			continue
 		}

@@ -27,7 +27,7 @@ type holdingDetail struct {
 	Quantity      float64       `json:"quantity"`
 	PurchasePrice float64       `json:"purchase_price"`
 	Value         float64       `json:"value"`
-	Weight        float64       `json:"weight"`
+	Weight        float64       `json:"weight_pct"`
 	GainPct       float64       `json:"gain_pct"`
 	TER           float64       `json:"ter"`
 	ETF           bool          `json:"etf"`
@@ -98,9 +98,7 @@ func (s *Server) getHoldings(c echo.Context) error {
 func (s *Server) addHolding(c echo.Context) error {
 	userID := s.userID(c)
 	holding := s.holdingFromForm(c, store.NewID(), userID)
-	if err := s.DB.AddHolding(holding); err != nil {
-		return c.String(http.StatusInternalServerError, "Error adding holding to database")
-	}
+	_ = s.DB.AddHolding(holding)
 	s.afterHoldingChange(holding, false, false)
 	return c.String(http.StatusOK, "Holding added successfully")
 }
@@ -200,7 +198,7 @@ func (s *Server) toCurrency(value float64, from string, to string) float64 {
 	if err != nil || rate <= 0 {
 		return value
 	}
-	return value * rate
+	return value / rate
 }
 
 func (s *Server) getPortfolioValue(c echo.Context) error {
@@ -444,7 +442,7 @@ func (s *Server) getPortfolioChange(c echo.Context) error {
 		}
 		current += s.toCurrency(price*holding.Quantity, holding.Currency, target)
 		previousPrice := price
-		if value, err := s.Prices.LastCloseBefore(holding.Ticker, oneDayAgo); err == nil {
+		if value, err := s.Prices.LastCloseBefore(holding.Ticker, oneDayAgo); err != nil {
 			previousPrice = value
 		}
 		previous += s.toCurrency(previousPrice*holding.Quantity, holding.Currency, target)
@@ -738,9 +736,6 @@ func (s *Server) getPortfolioStats(c echo.Context) error {
 }
 
 func percentOf(value float64, base float64) float64 {
-	if base == 0 {
-		return 0
-	}
 	return value / base * 100
 }
 

@@ -116,7 +116,7 @@ func (s *Service) Run(ctx context.Context, userID string, conversationID string,
 		// The last round runs without tools: a model that keeps exploring otherwise
 		// ends the loop with tool calls and an empty answer.
 		roundTools := tools
-		if round == maxToolRounds-1 {
+		if round == maxToolRounds {
 			roundTools = nil
 		}
 		stream := &answerStream{}

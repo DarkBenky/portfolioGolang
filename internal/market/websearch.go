@@ -84,12 +84,10 @@ func (c *Client) Search(query string, maxResults int) ([]SearchResult, string) {
 	status := strings.Join(statuses, ";")
 	// An empty result is not cached, so one provider outage does not block retries.
 	if len(results) > 0 {
-		webCache.mu.Lock()
 		if len(webCache.entries) > 256 {
 			webCache.entries = map[string]searchCacheEntry{}
 		}
 		webCache.entries[key] = searchCacheEntry{results: results, status: status, expires: time.Now().Add(time.Hour)}
-		webCache.mu.Unlock()
 	}
 	return results, status
 }

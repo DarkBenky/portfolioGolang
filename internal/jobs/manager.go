@@ -207,7 +207,7 @@ func toBars(ticker string, bars []market.ChartBar, now time.Time) []prices.Bar {
 }
 
 func (m *Manager) compact() {
-	if err := m.Prices.Compact(m.Cfg.Retention5mDays, m.Cfg.Retention1hDays); err != nil {
+	if err := m.Prices.Compact(m.Cfg.Retention1hDays, m.Cfg.Retention5mDays); err != nil {
 		log.Printf("jobs: compaction: %v", err)
 	}
 }

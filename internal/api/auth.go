@@ -29,8 +29,7 @@ func (s *Server) token(userID string, email string) (string, error) {
 		UserID: userID,
 		Email:  email,
 		RegisteredClaims: jwt.RegisteredClaims{
-			ExpiresAt: jwt.NewNumericDate(time.Now().Add(s.Cfg.JWTExpiry)),
-			IssuedAt:  jwt.NewNumericDate(time.Now()),
+			IssuedAt: jwt.NewNumericDate(time.Now()),
 		},
 	}
 	return jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString([]byte(s.Cfg.JWTSecret))
@@ -117,7 +116,7 @@ func (s *Server) loginBlocked(ip string) bool {
 	cutoff := time.Now().Add(-loginBlockWindow)
 	count := 0
 	for _, attempt := range s.loginAttempts[ip] {
-		if attempt.After(cutoff) {
+		if attempt.Before(cutoff) {
 			count++
 		}
 	}
