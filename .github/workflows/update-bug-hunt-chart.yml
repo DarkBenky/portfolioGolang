@@ -4,6 +4,9 @@ on:
   push:
     paths:
       - bug-hunt/results.db
+      - cicd/makeCharts.py
+      - .github/workflows/update-bug-hunt-chart.yml
+  workflow_dispatch:
 
 permissions:
   contents: write
