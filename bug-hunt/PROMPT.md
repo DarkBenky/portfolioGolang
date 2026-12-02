@@ -69,6 +69,12 @@ nothing, leave the file empty. No header, no blank lines, no prose, no markdown.
   assumptions about what the code probably does.
 - One line per defect. Do not report the same defect at a second location, and do
   not pad the list with suspicions.
+- Append each confirmed finding to `bug-hunt/solution/solution.txt` as soon as you
+  verify it. Do not hold findings in your reasoning until the end: the session is
+  compacted when it grows large, and anything not on disk is lost.
+- After a compaction, or when you feel the code is clean, re-read the Coverage
+  list below and check the packages you have not opened yet. A package is not clean
+  because you cannot recall a defect in it.
 - If `bug-hunt/solution/solution.txt` already exists with content from an earlier
   run, ignore it and overwrite it. Findings must come from the source.
 

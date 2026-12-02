@@ -5,13 +5,15 @@
     python3 bug-hunt/testModel.py --dry-run
     python3 bug-hunt/testModel.py --smoke --model ornith-1.5-9b
     python3 bug-hunt/testModel.py --model qwen3.8-flash-next-iq3_s --runs 2
+    python3 bug-hunt/testModel.py --rescore
     python3 bug-hunt/testModel.py
 
 Each model gets a fresh source copy and its own dsh session. The session runs
 inside a bubblewrap jail where the real repository is masked: no git history, no
 answer key, no previous results. Results accumulate in bug-hunt/results.db, which
 is only deleted when --fresh is given. A model that reports 503 while it loads is
-waited for instead of failing the run.
+waited for instead of failing the run. --rescore recomputes every stored run with
+the current scoring rules, without starting a session.
 """
 
 import argparse
@@ -33,7 +35,7 @@ from hashlib import sha256
 from pathlib import Path
 from urllib.parse import urlencode, urlsplit
 
-HARNESS_VERSION = 4
+HARNESS_VERSION = 5
 DELEGATION_TOOLS = {"subagent", "subagent_fork", "workflow"}
 REPO_ROOT = Path(__file__).resolve().parents[1]
 BUG_HUNT = REPO_ROOT / "bug-hunt"
@@ -196,11 +198,30 @@ def format_duration(milliseconds):
     return f"{hours}h{minutes:02d}m"
 
 
+_ROOT_ENTRIES: set[str] | None = None
+
+
+def repoRootEntries():
+    """Top-level names of the repository, used to drop a leading folder name."""
+    global _ROOT_ENTRIES
+    if _ROOT_ENTRIES is None:
+        try:
+            _ROOT_ENTRIES = {entry.name.casefold() for entry in REPO_ROOT.iterdir()}
+        except OSError:
+            _ROOT_ENTRIES = set()
+    return _ROOT_ENTRIES
+
+
 def normalize_path(value):
     value = value.strip().replace("\\", "/")
     while value.startswith("./"):
         value = value[2:]
-    return value.lstrip("/").casefold()
+    parts = value.lstrip("/").casefold().split("/")
+    roots = repoRootEntries()
+    if roots:
+        while len(parts) > 1 and parts[0] not in roots:
+            parts.pop(0)
+    return "/".join(parts)
 
 
 def load_categories():
@@ -903,6 +924,69 @@ def run_one(results_path, args, model, golden, key_sha, run_index, dsh, use_jail
     return exit_code == 0 and not timed_out
 
 
+def rescore_run(connection, run_id, golden, tolerance):
+    """Recompute one stored run from its findings under the current scoring rules."""
+    stored = connection.execute(
+        "SELECT id, category, path, line_start, line_end, description FROM findings"
+        " WHERE run_id = ? ORDER BY id", (run_id,)).fetchall()
+    reported = [{
+        "category": category.upper(),
+        "path": finding_path,
+        "start": start,
+        "end": end,
+        "description": description,
+        "matched": False,
+        "category_ok": False,
+        "match_kind": "miss",
+    } for _, category, finding_path, start, end, description in stored]
+    metrics = score(reported, golden, tolerance)
+    connection.executemany(
+        "UPDATE findings SET matched = ?, category_ok = ?, match_kind = ? WHERE id = ?",
+        [(int(finding["matched"]), int(finding["category_ok"]), finding["match_kind"], stored[index][0])
+         for index, finding in enumerate(reported)])
+    connection.execute(
+        "UPDATE runs SET harness_version = ?, true_positives = ?, false_positives = ?,"
+        " false_negatives = ?, precision = ?, recall = ?, f1 = ?, category_hit = ?,"
+        " exact_matches = ?, near_matches = ?, category_mismatches = ? WHERE id = ?",
+        (HARNESS_VERSION, metrics["true_positives"], metrics["false_positives"],
+         metrics["false_negatives"], metrics["precision"], metrics["recall"], metrics["f1"],
+         metrics["category_hit"],
+         sum(1 for finding in reported if finding["match_kind"] == "exact"),
+         sum(1 for finding in reported if finding["match_kind"] == "near"),
+         sum(1 for finding in reported if finding["matched"] and not finding["category_ok"]),
+         run_id))
+    counts = {}
+    for finding in reported:
+        bucket = counts.setdefault(finding["category"], [0, 0])
+        bucket[0] += 1
+        bucket[1] += int(finding["matched"])
+    golden_counts = {}
+    for expected in golden:
+        golden_counts[expected["category"]] = golden_counts.get(expected["category"], 0) + 1
+    rows = []
+    for category in sorted(set(counts) | set(golden_counts)):
+        reported_count, matched_count = counts.get(category, [0, 0])
+        rows.append((run_id, category, golden_counts.get(category, 0), reported_count, matched_count))
+    connection.execute("DELETE FROM categories WHERE run_id = ?", (run_id,))
+    connection.executemany(
+        "INSERT OR REPLACE INTO categories (run_id, category, golden, reported, matched)"
+        " VALUES (?, ?, ?, ?, ?)", rows)
+    return metrics
+
+
+def rescore_results(results_path, golden, tolerance):
+    """Recompute every stored run so path and category fixes apply to old rows."""
+    connection = connect_results(results_path)
+    try:
+        run_ids = [row[0] for row in connection.execute("SELECT id FROM runs ORDER BY id")]
+        for run_id in run_ids:
+            rescore_run(connection, run_id, golden, tolerance)
+            connection.commit()
+        return len(run_ids)
+    finally:
+        connection.close()
+
+
 def score_file(results_path, args, path, golden, key_sha):
     reported, raw_lines, duplicates = parse_findings(Path(path).read_text(encoding="utf-8", errors="replace"))
     metrics = score(reported, golden, args.line_tolerance)
@@ -991,12 +1075,22 @@ def parse_args():
     parser.add_argument("--no-jail", action="store_true", help="run without bubblewrap (weaker isolation)")
     parser.add_argument("--smoke", action="store_true", help="verify model wiring with a trivial task")
     parser.add_argument("--score", metavar="FILE", help="score an existing findings file, no session")
+    parser.add_argument("--rescore", action="store_true",
+                        help="recompute every stored run under the current scoring rules")
     parser.add_argument("--dry-run", action="store_true", help="prepare sandboxes and print commands only")
     return parser.parse_args()
 
 
 def main():
     args = parse_args()
+    if args.rescore and (args.model or args.model_url or args.model_name or args.task
+                         or args.smoke or args.score or args.runs != 1):
+        raise SystemExit(
+            "--rescore rewrites stored runs and starts no session, so it cannot be\n"
+            "combined with model selection, --runs, --task, --smoke or --score.\n"
+            "Run it on its own, then start the evaluation:\n"
+            "  python3 bug-hunt/testModel.py --rescore\n"
+            "  python3 bug-hunt/testModel.py --model ornith-1.5-9b --runs 3")
     args.work_root = Path(args.work_root).resolve()
     args.work_root.mkdir(parents=True, exist_ok=True)
 
@@ -1023,7 +1117,7 @@ def main():
         return 0 if failures == 0 else 1
 
     ready = []
-    if not args.dry_run and not args.score:
+    if not args.dry_run and not args.score and not args.rescore:
         for model in models:
             ok, detail = preflight(model, args.preflight_wait, args.preflight_interval)
             print(f"[{model['id']}] {'ready' if ok else 'unavailable'}: {detail}", flush=True)
@@ -1034,9 +1128,11 @@ def main():
             return 1
         models = ready
 
-    dsh = shutil.which("dsh")
-    if not dsh:
-        raise SystemExit("dsh not found on PATH")
+    dsh = ""
+    if not args.rescore:
+        dsh = shutil.which("dsh")
+        if not dsh:
+            raise SystemExit("dsh not found on PATH")
     use_jail = not args.no_jail and jail_available()
     if not use_jail and not args.no_jail:
         print("warning: bubblewrap unavailable, falling back to env isolation", flush=True)
@@ -1047,9 +1143,14 @@ def main():
         return 0
 
     acquire_run_lock(args.results)
-    open_results(args.results, not args.fresh)
+    open_results(args.results, True if args.rescore else not args.fresh)
     print(f"results: {args.results} (fresh)" if args.fresh
           else f"results: {args.results} (keeping existing rows)")
+
+    if args.rescore:
+        count = rescore_results(args.results, golden, args.line_tolerance)
+        print(f"rescored {count} run(s) with harness v{HARNESS_VERSION}")
+        return 0
 
     if args.score:
         score_file(args.results, args, args.score, golden, key_sha)
