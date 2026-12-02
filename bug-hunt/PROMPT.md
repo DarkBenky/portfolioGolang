@@ -58,7 +58,7 @@ nothing, leave the file empty. No header, no blank lines, no prose, no markdown.
 - Do not spawn sub-agents. Never call `subagent`, `subagent_fork`, or `workflow`:
   the model server answers one request at a time, so delegation stalls the audit,
   and a model that hands the work to another model is not being measured.
-  Do the work yourself with `bash`, `read`, and `grep`.
+  Do the work yourself.
 - Do not modify, fix, format, or delete any file except
   `bug-hunt/solution/solution.txt`. Line numbers are graded; editing a source file
   invalidates every finding in that file.
