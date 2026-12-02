@@ -104,7 +104,8 @@ def drawChart(summary, rows, path):
     offsets = [(index - (len(panels) - 1) / 2) * width for index in range(len(panels))]
     for offset, (key, colour) in zip(offsets, panels):
         scorePanel.bar([p + offset for p in positions],
-                       [entry[key] for entry in summary], width, label=key, color=colour)
+                       [entry[key] if entry[key] is not None else float("nan")
+                        for entry in summary], width, label=key, color=colour)
     scorePanel.set_title("Scores (mean of qualifying runs)")
     scorePanel.set_ylim(0, 1)
     scorePanel.legend(fontsize=8)
@@ -117,16 +118,19 @@ def drawChart(summary, rows, path):
     spread.set_title("F1 of every run, with the mean")
     spread.set_ylim(0, 1)
 
-    axes[0][2].bar(positions, [entry["cost"] or 0.0 for entry in summary], color="#39c5cf")
+    costValues = [entry["cost"] or 0.0 for entry in summary]
+    axes[0][2].bar(positions, costValues, color="#39c5cf")
     axes[0][2].set_title("Cost per run (USD, mean of runs with usage)")
+    axes[0][2].set_ylim(0, max(costValues) * 1.2 or 0.001)
     for index, entry in enumerate(summary):
         if entry["cost"] is not None:
             axes[0][2].annotate(f"${entry['cost']:.4f}", (index, entry["cost"]),
                                 ha="center", va="bottom", fontsize=8)
 
-    axes[1][0].bar(positions, [entry["cost_per_finding"] or 0.0 for entry in summary],
-                   color="#a371f7")
+    findingValues = [entry["cost_per_finding"] or 0.0 for entry in summary]
+    axes[1][0].bar(positions, findingValues, color="#a371f7")
     axes[1][0].set_title("Cost per true finding (USD, mean)")
+    axes[1][0].set_ylim(0, max(findingValues) * 1.2 or 0.001)
 
     axes[1][1].bar(positions, [entry["tokens"] / 1e6 for entry in summary], color="#d29922")
     axes[1][1].set_title("Tokens per run (millions, mean)")
