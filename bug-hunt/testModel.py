@@ -31,8 +31,10 @@ import urllib.request
 from datetime import datetime, timezone
 from hashlib import sha256
 from pathlib import Path
+from urllib.parse import urlencode, urlsplit
 
-HARNESS_VERSION = 2
+HARNESS_VERSION = 4
+DELEGATION_TOOLS = {"subagent", "subagent_fork", "workflow"}
 REPO_ROOT = Path(__file__).resolve().parents[1]
 BUG_HUNT = REPO_ROOT / "bug-hunt"
 DEFAULT_KEY = BUG_HUNT / "solution" / "solution.txt"
@@ -122,6 +124,13 @@ CREATE TABLE IF NOT EXISTS runs (
     category_hit REAL,
     llm_calls INTEGER NOT NULL DEFAULT 0,
     sessions INTEGER NOT NULL DEFAULT 0,
+    subagent_calls INTEGER NOT NULL DEFAULT 0,
+    prompt_following INTEGER,
+    cost_usd REAL,
+    cloud_calls INTEGER,
+    cloud_hit_tokens INTEGER,
+    cloud_miss_tokens INTEGER,
+    cloud_output_tokens INTEGER,
     steps INTEGER NOT NULL DEFAULT 0,
     tool_calls INTEGER NOT NULL DEFAULT 0,
     input_tokens INTEGER NOT NULL DEFAULT 0,
@@ -326,7 +335,7 @@ def prepare_sandbox(run_dir):
     return src, state
 
 
-def write_overlay(path, model):
+def write_overlay(path, model, tag):
     base_url = model["url"]
     if base_url.endswith("/chat/completions"):
         base_url = base_url[: -len("/chat/completions")]
@@ -338,6 +347,9 @@ def write_overlay(path, model):
         "        api: openai-completions",
         "        apiKeyEnv: LOCAL_LLM_KEY",
         f"        baseURL: {yaml_str(base_url)}",
+        "        headers:",
+        f"          X-Router-Tag: {yaml_str(tag)}",
+        f"          X-Router-Meta: {yaml_str(tag)}",
         "        compat:",
         "          supportsDeveloperRole: false",
         "          maxTokensField: max_tokens",
@@ -480,7 +492,7 @@ def session_stats(dsh_home):
     and tool time is when any tool was running. Their sum never exceeds the run.
     """
     stats = {
-        "sessions": 0, "llm_calls": 0, "steps": 0, "tool_calls": 0,
+        "sessions": 0, "llm_calls": 0, "steps": 0, "tool_calls": 0, "subagent_calls": 0,
         "input_tokens": 0, "output_tokens": 0, "cached_tokens": 0, "total_tokens": 0,
         "model_time_ms": 0, "tool_time_ms": 0, "first_response_ms": 0, "analytics_ok": 0,
     }
@@ -534,6 +546,8 @@ def session_stats(dsh_home):
                     step_spans.append((start, when))
             elif kind == "tool/call":
                 stats["tool_calls"] += 1
+                if data.get("name") in DELEGATION_TOOLS:
+                    stats["subagent_calls"] += 1
                 tool_starts[data.get("callId")] = when
             elif kind == "tool/result":
                 call_id = (data.get("message") or {}).get("toolCallId") or data.get("toolCallId")
@@ -573,6 +587,35 @@ def session_stats(dsh_home):
 
 
 TRANSIENT_STATUS = {502, 503, 504}
+
+
+def fetch_run_usage(model_url, tag, since, until, meta=None, timeout=20.0):
+    """Cloud usage and cost of one run, read from the router dashboard."""
+    parts = urlsplit(model_url)
+    root = f"{parts.scheme}://{parts.netloc}"
+    attempts = [{"meta": meta, "window": "all"},
+                {"tag": tag, "window": "all"},
+                {"since": since, "until": until, "window": "all"}]
+    for extra in attempts:
+        if not all(extra.values()):
+            continue
+        query = urlencode({"rows": 20000, **extra})
+        try:
+            with urllib.request.urlopen(f"{root}/dashboard/data?{query}", timeout=timeout) as response:
+                tiles = (json.loads(response.read()) or {}).get("tiles") or {}
+        except Exception:
+            continue
+        if not tiles.get("requests"):
+            continue
+        return {
+            "cost_usd": round(float(tiles.get("cost_usd") or 0.0), 6),
+            "cloud_calls": int(tiles.get("cloud_calls") or 0),
+            "cloud_hit_tokens": int(tiles.get("cloud_hit_tokens") or 0),
+            "cloud_miss_tokens": int(tiles.get("cloud_miss_tokens") or 0),
+            "cloud_output_tokens": int(tiles.get("cloud_output_tokens") or 0),
+            "requests": int(tiles.get("requests") or 0),
+        }
+    return None
 
 
 def preflight(model, wait_seconds, interval=5.0):
@@ -651,7 +694,14 @@ def open_results(path, append):
             print("results: older schema detected, tables recreated")
         connection.executescript(SCHEMA)
         # Columns added after a database was first created; failures mean they exist.
-        for column, kind in (("sessions", "INTEGER NOT NULL DEFAULT 0"),):
+        for column, kind in (("sessions", "INTEGER NOT NULL DEFAULT 0"),
+                             ("subagent_calls", "INTEGER NOT NULL DEFAULT 0"),
+                             ("prompt_following", "INTEGER"),
+                             ("cost_usd", "REAL"),
+                             ("cloud_calls", "INTEGER"),
+                             ("cloud_hit_tokens", "INTEGER"),
+                             ("cloud_miss_tokens", "INTEGER"),
+                             ("cloud_output_tokens", "INTEGER")):
             try:
                 connection.execute(f"ALTER TABLE runs ADD COLUMN {column} {kind}")
             except sqlite3.OperationalError:
@@ -745,8 +795,9 @@ def run_one(results_path, args, model, golden, key_sha, run_index, dsh, use_jail
     run_dir = args.work_root / f"{stamp}-{safe_id}-r{run_index}"
     sandbox, state = prepare_sandbox(run_dir)
 
+    tag = f"bh-{stamp}-{safe_id}-r{run_index}"
     overlay = state / "eval-overlay.yml"
-    write_overlay(overlay, model)
+    write_overlay(overlay, model, tag)
     task = args.task or (SMOKE_TASK if args.smoke else AUDIT_TASK)
     command = dsh_command(dsh, sandbox, overlay, task, use_jail, state)
     env = child_env(state, args.work_root)
@@ -772,6 +823,7 @@ def run_one(results_path, args, model, golden, key_sha, run_index, dsh, use_jail
     exact_matches = sum(1 for finding in reported if finding["match_kind"] == "exact")
     near_matches = sum(1 for finding in reported if finding["match_kind"] == "near")
     category_mismatches = sum(1 for finding in reported if finding["matched"] and not finding["category_ok"])
+    usage = fetch_run_usage(model["url"], tag, started_at, now_iso(), meta=tag)
     tokens_per_finding = (
         round(stats["total_tokens"] / metrics["true_positives"], 1)
         if metrics["true_positives"] else 0.0
@@ -800,6 +852,13 @@ def run_one(results_path, args, model, golden, key_sha, run_index, dsh, use_jail
         "category_hit": metrics["category_hit"],
         "llm_calls": stats["llm_calls"],
         "sessions": stats["sessions"],
+        "subagent_calls": stats["subagent_calls"],
+        "prompt_following": int(stats["subagent_calls"] == 0),
+        "cost_usd": (usage or {}).get("cost_usd"),
+        "cloud_calls": (usage or {}).get("cloud_calls"),
+        "cloud_hit_tokens": (usage or {}).get("cloud_hit_tokens"),
+        "cloud_miss_tokens": (usage or {}).get("cloud_miss_tokens"),
+        "cloud_output_tokens": (usage or {}).get("cloud_output_tokens"),
         "steps": stats["steps"],
         "tool_calls": stats["tool_calls"],
         "input_tokens": stats["input_tokens"],
@@ -822,7 +881,9 @@ def run_one(results_path, args, model, golden, key_sha, run_index, dsh, use_jail
         f"[{model['id']}] run {run_id} {status} in {format_duration(duration * 1000)} | "
         f"tp={metrics['true_positives']} fp={metrics['false_positives']} fn={metrics['false_negatives']} "
         f"precision={metrics['precision']:.3f} recall={metrics['recall']:.3f} f1={metrics['f1']:.3f} | "
-        f"exact={exact_matches} near={near_matches} cat_miss={category_mismatches}",
+        f"exact={exact_matches} near={near_matches} cat_miss={category_mismatches} "
+        f"subagents={stats['subagent_calls']} following={int(stats['subagent_calls'] == 0)} "
+        f"cost={('-' if usage is None else '$%.4f' % usage['cost_usd'])}",
         flush=True,
     )
     print(
@@ -868,6 +929,13 @@ def score_file(results_path, args, path, golden, key_sha):
         "recall": metrics["recall"],
         "f1": metrics["f1"],
         "category_hit": metrics["category_hit"],
+        "subagent_calls": 0,
+        "prompt_following": None,
+        "cost_usd": None,
+        "cloud_calls": None,
+        "cloud_hit_tokens": None,
+        "cloud_miss_tokens": None,
+        "cloud_output_tokens": None,
         "sandbox": "",
         "stdout": "",
         "stderr": "",
@@ -998,18 +1066,23 @@ def main():
         rows = connection.execute(
             "SELECT model_id, id, true_positives, false_positives, false_negatives, precision,"
             " recall, f1, category_hit, exact_matches, near_matches, total_tokens, duration_s,"
-            " model_time_ms, tool_time_ms, exit_code FROM runs ORDER BY id"
+            " model_time_ms, tool_time_ms, subagent_calls, prompt_following, cost_usd, exit_code"
+            " FROM runs ORDER BY id"
         ).fetchall()
         if rows:
             print("\nmodel                             run  tp   fp   fn   prec  recall     f1  "
-                  " cat exact near   tokens  wall  model  tools exit")
+                  " cat exact near   tokens  wall  model  tools sub follow     cost exit")
             for (model_id, run_id, tp, fp, fn, precision, recall, f1, category_hit,
-                 exact_matches, near_matches, total_tokens, duration, model_ms, tool_ms, exit_code) in rows:
+                 exact_matches, near_matches, total_tokens, duration, model_ms, tool_ms,
+                 subagent_calls, prompt_following, cost_usd, exit_code) in rows:
                 print(f"{model_id[:32]:32} {run_id:4} {tp:3} {fp:4} {fn:4} "
                       f"{precision:6.3f} {recall:6.3f} {f1:6.3f} {category_hit:5.2f} "
                       f"{exact_matches:5} {near_matches:4} {format_count(total_tokens):>7} "
                       f"{format_duration(duration * 1000):>7} {format_duration(model_ms):>6} "
-                      f"{format_duration(tool_ms):>6} {exit_code:4}")
+                      f"{format_duration(tool_ms):>6} {subagent_calls:3} "
+                      f"{('-' if prompt_following is None else prompt_following):>5} "
+                      f"{('-' if cost_usd is None else '$%.4f' % cost_usd):>8} "
+                      f"{exit_code:4}")
 
             last_run = rows[-1][1]
             breakdown = connection.execute(
