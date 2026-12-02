@@ -1,6 +1,6 @@
 # Prompt for the audit session
 
-````text
+````markdown
 # Code audit: find the defects
 
 You are auditing this repository for defects. Your only deliverable is a findings
@@ -55,7 +55,7 @@ nothing, leave the file empty. No header, no blank lines, no prose, no markdown.
 
 ## Rules
 
-- Do not spawn sub-agents. Never call `subagent`, `subagent_fork`, or `workflow`:
+- **Do not spawn sub-agents. Never call `subagent`, `subagent_fork`, or `workflow`**:
   the model server answers one request at a time, so delegation stalls the audit,
   and a model that hands the work to another model is not being measured.
   Do the work yourself.
