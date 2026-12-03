@@ -69,6 +69,34 @@ MODELS = [
         "maxInputTokens": 262144,
         "maxOutputTokens": 64000,
     },
+    {
+        "id": "tencent/hy4-flash",
+        "name": "tencent hy4-flash (openrouter)",
+        "url": "http://localhost:8013/hy4/api/v1/chat/completions",
+        "maxInputTokens": 1048576,
+        "maxOutputTokens": 65536,
+    },
+    {
+        "id": "tencent/hy4-flash:floor",
+        "name": "tencent hy4-flash floor (openrouter)",
+        "url": "http://localhost:8013/hy4/api/floor/v1/chat/completions",
+        "maxInputTokens": 1048576,
+        "maxOutputTokens": 65536,
+    },
+    {
+        "id": "z-ai/glm-5.3-flash",
+        "name": "z-ai glm-5.3-flash (openrouter)",
+        "url": "http://localhost:8013/glm5.3/api/v1/chat/completions",
+        "maxInputTokens": 1048576,
+        "maxOutputTokens": 943718,
+    },
+    {
+        "id": "z-ai/glm-5.3-flash:floor",
+        "name": "z-ai glm-5.3-flash floor (openrouter)",
+        "url": "http://localhost:8013/glm5.3/api/floor/v1/chat/completions",
+        "maxInputTokens": 1048576,
+        "maxOutputTokens": 943718,
+    },
 ]
 
 AUDIT_TASK = (
