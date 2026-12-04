@@ -6,7 +6,7 @@
 
 Plan to for todays 3.12.2026
 
-- [ ] Test if we can run Hy4-Flash on this machine
+- [x] Test if we can run Hy4-Flash on this machine -> DONE, benchmarked 8.85 tok/s at 256k context (unusable, ~8x slower than Qwen3.8 at 71 tok/s); local Hy4 deployment SCRAPPED. OpenRouter tencent/hy4-flash endpoints remain.
   Resources
 
   ```text
@@ -42,7 +42,7 @@ Plan to for todays 3.12.2026
 
   - [x] Note: requests go with ```usage: {"include": true}``` so the router logs the upstream reported exact cost (```upstream_cost: true``` in the log record), streaming usage comes from the last chunk, streaming reasoning ```delta.reasoning``` is captured and merged into ```reasoning_content```
 
-  - [ ] Maybe it would be kinda nice to have it configurable so for example in ```http://localhost:8013/dashboard``` there would be a some kind of settings tab for now just for open router where you would be able to define something like
+  - [x] Maybe it would be kinda nice to have it configurable so for example in ```http://localhost:8013/dashboard``` there would be a some kind of settings tab for now just for open router where you would be able to define something like
 
   ```json
   [
@@ -54,9 +54,16 @@ Plan to for todays 3.12.2026
   ]
   ```
   and it would be possible to add or remove model from open router easily while having unified dash board and also logging of requests
+    - done: dashboard "edit models" dialog writes ~/.config/llama-router/router_models.json; each entry's url now creates a REAL router path (e.g. /luna/api/floor/v1/chat/completions -> openai/gpt-6-luna:floor) with no restart; the model also appears in the overflow dropdown; requests are logged with upstream cost and shown as openrouter (model) in the dashboard
 
-- [ ] ```http://localhost:8013/dashboard``` -> in ui of the dashboard add ability to lunch or unload local models
+- [x] ```http://localhost:8013/dashboard``` -> in ui of the dashboard add ability to lunch or unload local models
+  - load button = non-blocking background warm-up (same as a request arriving); requests during load overflow to selected model
+  - unload button = Strata /unload (frees GPU) then restore_fast(); Strata HTTP server stays up
 
-- [ ] increase the time when model unloads to like 30 min this is ok because we can manually unload the model in dash board
+- [x] increase the time when model unloads to like 30 min this is ok because we can manually unload the model in dash board
+  - ROUTER_IDLE_UNLOAD_S=1800 in llama-qwen-auto-router.service
 
-- [ ] in ui add ability to to change offload model
+- [x] in ui add ability to to change offload model
+  - dynamic list from ~/.config/llama-router/router_models.json (add/remove models in dashboard "edit models" dialog)
+  - /ds/ always stays DeepSeek; only automatic overflow (busy/cold/starting) follows the selection
+  - cost tracking preserved via upstream usage.cost (also fixed non-streaming usage inside response.body)

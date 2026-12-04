@@ -97,6 +97,13 @@ MODELS = [
         "maxInputTokens": 1048576,
         "maxOutputTokens": 943718,
     },
+    {
+        "id": "openai/gpt-6-luna:floor",
+        "name": "openai/gpt-6-luna:floor (openrouter)",
+        "url": "http://localhost:8013/luna/api/floor/v1/chat/completions",
+        "maxInputTokens": 1048576,
+        "maxOutputTokens": 943718,
+    },
 ]
 
 AUDIT_TASK = (
