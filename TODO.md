@@ -54,3 +54,9 @@ Plan to for todays 3.12.2026
   ]
   ```
   and it would be possible to add or remove model from open router easily while having unified dash board and also logging of requests
+
+- [ ] ```http://localhost:8013/dashboard``` -> in ui of the dashboard add ability to lunch or unload local models
+
+- [ ] increase the time when model unloads to like 30 min this is ok because we can manually unload the model in dash board
+
+- [ ] in ui add ability to to change offload model
