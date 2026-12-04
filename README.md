@@ -4,7 +4,7 @@
 
 ![Bug hunt model comparison](bug-hunt/charts/results.png)
 
-Bug hunt audit scores over 18 qualifying runs (harness v5; 3 timed out, crashed or empty run(s) excluded):
+Bug hunt audit scores over 19 qualifying runs (harness v5; 3 timed out, crashed or empty run(s) excluded):
 
 | model | runs | F1 | precision | recall | following | cost | $/finding | tokens | minutes |
 | --- | --: | --: | --: | --: | --: | --: | --: | --: | --: |
@@ -12,6 +12,7 @@ Bug hunt audit scores over 18 qualifying runs (harness v5; 3 timed out, crashed 
 | `ornith-1.5-9b` | 10 | 0.136 | 0.747 | 0.076 | 1.00 | $0.0000 | $0.0000 | 5.9M | 23.7 |
 | `qwen3.8-flash-next-iq3_s` | 6 | 0.631 | 0.780 | 0.549 | 0.60 | $0.0957 | $0.0046 | 37.4M | 28.9 |
 | `tencent/hy4-flash:floor` | 1 | 0.667 | 0.880 | 0.537 | 1.00 | $0.0758 | $0.0034 | 16.9M | 16.7 |
+| `z-ai/glm-5.3-flash:floor` | 1 | 0.469 | 0.652 | 0.366 | 1.00 | $0.5496 | $0.0366 | 11.5M | 33.6 |
 
 <!-- bug-hunt-results:end -->
 
