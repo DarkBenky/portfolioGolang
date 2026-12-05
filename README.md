@@ -4,14 +4,14 @@
 
 ![Bug hunt model comparison](bug-hunt/charts/results.png)
 
-Bug hunt audit scores over 24 qualifying runs (harness v5; 5 timed out, crashed or empty run(s) excluded):
+Bug hunt audit scores over 27 qualifying runs (harness v5; 7 timed out, crashed or empty run(s) excluded):
 
 | model | runs | F1 | precision | recall | following | cost | $/finding | tokens | minutes |
 | --- | --: | --: | --: | --: | --: | --: | --: | --: | --: |
 | `deepseek-v4.1-flash-proxy` | 2 | 0.619 | 0.548 | 0.720 | 1.00 | $1.9383 | $0.0718 | 116.3M | 46.8 |
 | `ornith-1.5-9b` | 10 | 0.136 | 0.747 | 0.076 | 1.00 | $0.0000 | $0.0000 | 5.9M | 23.7 |
 | `qwen3.8-flash-next-iq3_s` | 5 | 0.630 | 0.768 | 0.556 | 0.75 | $0.0015 | $0.0001 | 37.0M | 31.8 |
-| `qwen4-35b-a3b` | 4 | 0.502 | 0.766 | 0.378 | 1.00 | $0.0000 | $0.0000 | 23.1M | 33.8 |
+| `qwen4-35b-a3b` | 7 | 0.557 | 0.797 | 0.436 | 0.86 | $0.0233 | $0.0010 | 25.9M | 32.1 |
 | `tencent/hy4-flash:floor` | 2 | 0.619 | 0.849 | 0.488 | 1.00 | $0.0711 | $0.0036 | 16.4M | 15.7 |
 | `z-ai/glm-5.3-flash:floor` | 1 | 0.469 | 0.652 | 0.366 | 1.00 | $0.5496 | $0.0366 | 11.5M | 33.6 |
 
