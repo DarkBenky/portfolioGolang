@@ -56,6 +56,13 @@ MODELS = [
         "maxOutputTokens": 64000,
     },
     {
+        "id": "qwen4-35b-a3b",
+        "name": "qwen4-35b-a3b (Local secondary)",
+        "url": "http://localhost:8013/qwen4/v1/chat/completions",
+        "maxInputTokens": 262144,
+        "maxOutputTokens": 64000,
+    },
+    {
         "id": "deepseek-v4.1-flash-proxy",
         "name": "deepseek flash v4.1 (proxy)",
         "url": "http://localhost:8013/ds/v1/chat/completions",

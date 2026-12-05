@@ -67,3 +67,30 @@ Plan to for todays 3.12.2026
   - dynamic list from ~/.config/llama-router/router_models.json (add/remove models in dashboard "edit models" dialog)
   - /ds/ always stays DeepSeek; only automatic overflow (busy/cold/starting) follows the selection
   - cost tracking preserved via upstream usage.cost (also fixed non-streaming usage inside response.body)
+
+- [x] explore possible to run unsloth/Qwen4-35B-A3B-GGUF locally on just 3060 wia using same trick that strata uses to serve qwen3.8 Next Flash
+  - [x] test and benchmark the model if we can fit it optimally it for 3060 with 256k context and maximum tps while not using like super low quant that often have issues with repeating it self -> YES, works on the 3060 with 256k context via Strata (engine 0.1.73 from PR #7774, UD-Q4_K_M + MTP drafter)
+  - results on 3060 (repo bench, suite 1): chat decode 23.6 tok/s (23-30), first token 1.49 s, 4K prefill 384 tok/s, 16K prefill 419 tok/s, agent turn first token 19.2 s median, agent cache hit 70.7%, VRAM 10.9 GiB, expert cache 2528 of 10240 slots, 76% decode hit rate
+  - vs llama.cpp on the same card: prefill 419 vs 80 tok/s (5x better), decode 23.6 vs 34-38 (slightly worse) -> Strata wins for agent work
+  - setup: source /media/user/2TB/strata-qwen4 (PR #7774 head, main refuses qwen4exp), engine /media/user/2TB/strata-qwen4-engine, work /media/user/2TB/strata-qwen4-work, models /media/user/2TB/Qwen4-strata, config qwen4-35b-a3b.json, port 1301; the existing 0.1.38 install serving Qwen3.8 was not touched
+  - gotchas: make_profile.py emits a 48x256 profile that q4_lite rejects, must be re-ranked to 40x256 / 10240 pairs / 81944 bytes; --kv-resident must stay 4096; UD-IQ3_S shard 2 downloaded earlier was corrupt (right size, wrong hash) which made the model repeat `////`
+
+- [ ] Qwen4 as the small-model replacement (chat + FIM on one port, same role as Ornith on 8030)
+  - [x] chat: works through Strata on the 3060, 256k ctx, 23.6 tok/s decode, 419 tok/s prefill, coexists with Qwen3.8 on the 3090
+  - [x] FIM: test if usable -> works but too slow for autocomplete; see numbers below
+  - [ ] decision needed before building the router profile
+  - FIM findings (20 real holes from testcorpus, `~/Desktop/fimTester` bench):
+    - native FIM tokens are in the vocab (`<|fim_prefix|>` 248060, `<|fim_middle|>` 248061, `<|fim_suffix|>` 248062) but Strata's chat template always wraps the request, and control-token text inside a message is encoded as plain text -> `<|fim_prefix|>` becomes a chat question and the model answers conversationally. Strata has a raw `/completion` path only for the hy4-flash engine.
+    - working workaround: system "reply with only the code" + user `prefix + <CURSOR> + suffix` + **empty assistant message as the last turn** + `enable_thinking: false`
+    - result: exact 20%, partial 60%, median 8.9 s, p90 14 s, never empty
+    - `enable_thinking: true` gives better code but 12-35 s and the reasoning eats the token budget
+    - streaming ignores `enable_thinking` and inlines reasoning into content -> must use non-streaming
+    - verdict: 5-16 s is fine for a manually triggered block fill, too slow for per-keystroke autocomplete (Ornith does 0.26-3 s)
+  - [x] re-test on the 3090 (the "small model moves to the fast card when Qwen3.8 is not loaded" logic) -> CONFIRMED, this is the configuration that works
+    - same server and config, only `"gpu": 1`: expert cache 2528 -> 8381 of 10240 pairs, VRAM 10.9 -> 23.1 GiB
+    - FIM 5.97 s -> 0.47 s (prefill 4.04 -> 0.26 s, decode 2.11 -> 0.20 s), a 12.7x speedup
+    - 20-sample eval on the 3090: median 0.6 s, p90 1.4 s, min 0.3 s, max 1.5 s, exact 15%, partial 70%, never empty -> competitive with Ornith
+    - tuning that no longer matters once prefill is fast: prompt 600 vs 2500 chars, max_tokens 96 vs 384; `stop: ["```"]` is worth ~0.1-0.2 s and slightly fewer bad fills
+    - best FIM request: system "reply with only the code" + user `prefix[-2500:] + <CURSOR> + suffix[:1200]` + empty assistant prefill + `enable_thinking: false` + `max_tokens 96` + `stop ["```"]`
+    - cost: ~60 s cold load and 23 GiB VRAM, so Qwen3.8 cannot coexist in this mode (its min_free_vram_mib 14000 gate correctly refuses)
+    - so Qwen4 plays BOTH small-model roles: fast mode on the 3090 (best quality, 0.6 s FIM) and companion on the 3060 while Qwen3.8 holds the 3090 (slow 9 s FIM)
