@@ -88,7 +88,7 @@ func (d *DB) Articles(userID string, filter ArticleFilter) ([]Article, int, erro
 // ArticleStats summarises the knowledge base without loading its content.
 func (d *DB) ArticleStats(userID string) (ArticleStats, error) {
 	var stats ArticleStats
-	err := d.QueryRow(`SELECT COUNT(*), SUM(CASE WHEN length(COALESCE(embedding,'')) > 2 THEN 1 ELSE 0 END),
+	err := d.QueryRow(`SELECT COUNT(*), COALESCE(SUM(CASE WHEN length(COALESCE(embedding,'')) > 2 THEN 1 ELSE 0 END),0),
 		COALESCE(SUM(length(content)),0), COALESCE(SUM(length(COALESCE(embedding,''))),0),
 		COALESCE(MIN(NULLIF(date,'')),''), COALESCE(MAX(NULLIF(date,'')),'')
 		FROM rag_chunks WHERE `+articleScope, userID).

@@ -155,7 +155,7 @@ export default {
     formatDate(dateString) {
       if (!dateString) return ''
       
-      const date = new Date(parseInt(dateString) * 1000)
+      const date = new Date(dateString.length > 10 ? dateString : dateString + 'T00:00:00')
       const now = new Date()
       const diffMs = now - date
       const diffHours = Math.floor(diffMs / (1000 * 60 * 60))

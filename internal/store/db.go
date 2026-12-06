@@ -9,7 +9,7 @@ import (
 )
 
 func Open(path string) (*DB, error) {
-	dsn := path + "?_journal_mode=WAL&_busy_timeout=30000&_synchronous=NORMAL&_cache_size=-16000&_mmap_size=67108864&_temp_store=MEMORY"
+	dsn := path + "?_journal_mode=WAL&_busy_timeout=30000&_synchronous=NORMAL&_cache_size=-16000&_mmap_size=67108864&_temp_store=MEMORY&_foreign_keys=1"
 	conn, err := sql.Open("sqlite3", dsn)
 	if err != nil {
 		return nil, err

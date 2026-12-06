@@ -138,7 +138,7 @@ const emailRules = [
 
 const passwordRules = [
   v => !!v || 'Password is required',
-  v => v.length >= 6 || 'Password must be at least 6 characters'
+  v => v.length >= 8 || 'Password must be at least 8 characters'
 ]
 
 const confirmPasswordRules = computed(() => [

@@ -1576,7 +1576,10 @@ export default {
       html = html.replace(/`([^`]+)`/g, '<code class="px-1 rounded" style="background: rgba(var(--v-theme-surface-variant), 0.5);">$1</code>')
 
       // Links
-      html = html.replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2" target="_blank" class="text-primary">$1</a>')
+      html = html.replace(/\[([^\]]+)\]\(([^)]+)\)/g, (match, label, href) => {
+        const safe = /^(https?:|mailto:)/i.test(href.trim()) ? href.trim() : '#'
+        return `<a href="${safe}" target="_blank" class="text-primary">${label}</a>`
+      })
 
       // Line breaks - convert double newlines to paragraphs
       html = html.replace(/\n\n/g, '</p><p class="mb-2">')

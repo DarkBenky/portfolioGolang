@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"time"
 )
 
 func (d *DB) CreateConversation(userID string, title string) (*Conversation, error) {
@@ -183,7 +184,8 @@ func (d *DB) LLMSpendSince(userID string, since int64) (float64, error) {
 }
 
 func (d *DB) LLMSpendToday(userID string) (float64, error) {
-	start := Now() - 86400
+	now := time.Now()
+	start := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.Local).Unix()
 	return d.LLMSpendSince(userID, start)
 }
 

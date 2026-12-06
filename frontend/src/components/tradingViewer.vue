@@ -477,7 +477,7 @@ export default {
       chartReady.value = true
       nextTick(() => {
         applyAllEnabledIndicators()
-        if (profileOn.value) applyVolumeProfile()
+        if (profileOn.value) applyVolumeProfile(true)
       })
     }
 

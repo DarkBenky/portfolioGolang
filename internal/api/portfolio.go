@@ -654,9 +654,9 @@ func (s *Server) getPortfolioStats(c echo.Context) error {
 	for _, holding := range holdings {
 		if _, ok := quantities[holding.Ticker]; !ok {
 			tickers = append(tickers, holding.Ticker)
+			byTicker[holding.Ticker] = holding
 		}
 		quantities[holding.Ticker] += holding.Quantity
-		byTicker[holding.Ticker] = holding
 	}
 
 	now := time.Now().UTC()
@@ -708,6 +708,7 @@ func (s *Server) getPortfolioStats(c echo.Context) error {
 	totalValue, totalCost, weightedTER := 0.0, 0.0, 0.0
 	for ticker, quantity := range quantities {
 		holding := byTicker[ticker]
+		holding.Quantity = quantity
 		price := lastPrices[ticker]
 		if price == 0 {
 			price = holding.PurchasePrice
@@ -975,6 +976,9 @@ func (s *Server) generateNewsSummary(c echo.Context) error {
 func (s *Server) generateHoldingSummary(c echo.Context) error {
 	identifier := c.QueryParam("ticker")
 	if identifier == "" {
+		identifier = c.FormValue("ticker")
+	}
+	if identifier == "" {
 		return c.String(http.StatusBadRequest, "Ticker is required")
 	}
 	ticker := s.resolveTicker(identifier)
@@ -994,6 +998,9 @@ func (s *Server) generateHoldingSummary(c echo.Context) error {
 func (s *Server) generateRunningSummary(c echo.Context) error {
 	userID := s.userID(c)
 	windowDays := queryInt(c, "window_days", 30)
+	if value, err := strconv.Atoi(c.FormValue("window_days")); err == nil && value > 0 {
+		windowDays = value
+	}
 	if ok, retry := s.allow(fmt.Sprintf("running:%s:%d", userID, windowDays), 30*time.Minute); !ok {
 		return c.JSON(http.StatusTooManyRequests, map[string]any{"error": "Please wait before generating another running summary", "retry_after_min": retry/60 + 1})
 	}

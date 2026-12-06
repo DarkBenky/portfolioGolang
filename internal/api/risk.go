@@ -116,7 +116,7 @@ func (s *Server) getPortfolioRisk(c echo.Context) error {
 		Var95:           analytics.Round(analytics.Percentile(returns, 0.95)*100, 2),
 		Beta:            analytics.Round(beta, 2),
 		Alpha:           analytics.Round(alpha, 2),
-		Correlation:     analytics.Round(correlation, 2),
+		Correlation:     analytics.Round(correlation/100, 2),
 		Benchmark:       benchmark,
 		BenchmarkReturn: analytics.Round(benchmarkReturn, 2),
 		DrawdownSeries:  series,

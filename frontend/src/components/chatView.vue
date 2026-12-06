@@ -314,6 +314,8 @@ function parseMessage(message) {
     } catch {
       message.traceParsed = null
     }
+  } else if (message.trace && typeof message.trace === 'object') {
+    message.traceParsed = message.trace
   }
   return message
 }

@@ -666,6 +666,9 @@ func (m *Manager) GenerateSituation(task store.SituationTask) {
 		log.Printf("situation: create report: %v", err)
 		return
 	}
+	if existing, _ := m.DB.GetSituationReport(task.ID, today); existing != nil {
+		report.ID = existing.ID
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
 	defer cancel()
@@ -966,6 +969,7 @@ func (m *Manager) AutoExpenseReport(userID string, period string) error {
 	}
 	return bills.SaveExpenseReport(bills.ExpenseReport{
 		Period: period, PeriodStart: startDate, PeriodEnd: endDate, Summary: summary, UserID: userID,
+		CreatedAt: time.Now().UTC().Format("2006-01-02 15:04:05"),
 	})
 }
 
