@@ -4,7 +4,7 @@
 
 ![Bug hunt model comparison](bug-hunt/charts/results.png)
 
-Bug hunt audit scores over 31 qualifying runs (harness v5; 7 timed out, crashed or empty run(s) excluded):
+Bug hunt audit scores over 31 qualifying runs (harness v5; 8 timed out, crashed or empty run(s) excluded):
 
 | model | runs | F1 | precision | recall | following | cost | $/finding | tokens | minutes |
 | --- | --: | --: | --: | --: | --: | --: | --: | --: | --: |
