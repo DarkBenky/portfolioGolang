@@ -40,7 +40,7 @@ func (d *DB) NewsExists(title string, summary string, text string) (bool, error)
 		return false, nil
 	}
 	var count int
-		err := d.QueryRow(`SELECT COUNT(1) FROM news WHERE `+strings.Join(clauses, " AND "), args...).Scan(&count)
+	err := d.QueryRow(`SELECT COUNT(1) FROM news WHERE `+strings.Join(clauses, " AND "), args...).Scan(&count)
 	return count > 0, err
 }
 
