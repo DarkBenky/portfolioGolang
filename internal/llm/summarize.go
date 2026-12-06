@@ -88,7 +88,7 @@ func (c *Client) DailySummary(ctx context.Context, userID string, input DailyInp
 			break
 		}
 	}
-	average := sentimentSum / float64(len(input.Articles))
+	average := sentimentSum / float64(len(items))
 	label := sentimentLabel(average)
 
 	prompt := fmt.Sprintf(`Analyze these %d news articles about %s from %s and create a clear, factual summary.
@@ -213,7 +213,7 @@ func (c *Client) RunningSummary(ctx context.Context, userID string, date string,
 		lines = append(lines, line)
 		used += len(line) + 2
 	}
-	average := sentimentSum / float64(len(briefs))
+	average := sentimentSum / float64(len(lines))
 
 	var sectorLines []string
 	for name, allocation := range sectors {

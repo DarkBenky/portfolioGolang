@@ -429,6 +429,9 @@ export default {
     formatMarkdown(text) {
       if (!text) return ''
       return text
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
         .replace(/###\s+(.+?)(?:\n|$)/g, '<h4 class="text-subtitle-2 font-weight-bold mt-3 mb-1">$1</h4>')
         .replace(/##\s+(.+?)(?:\n|$)/g, '<h3 class="text-h6 font-weight-bold mt-3 mb-2">$1</h3>')
         .replace(/#\s+(.+?)(?:\n|$)/g, '<h2 class="text-h5 font-weight-bold mt-4 mb-2">$1</h2>')

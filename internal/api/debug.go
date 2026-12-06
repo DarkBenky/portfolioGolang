@@ -1,6 +1,7 @@
 package api
 
 import (
+	"math"
 	"net/http"
 	"runtime"
 	"runtime/debug"
@@ -11,7 +12,7 @@ import (
 func (s *Server) debugMem(c echo.Context) error {
 	var stats runtime.MemStats
 	runtime.ReadMemStats(&stats)
-	limit := debug.SetMemoryLimit(-1)
+	limit := debug.SetMemoryLimit(math.MaxInt64)
 	if limit < 0 {
 		limit = 0
 	}

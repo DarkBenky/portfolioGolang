@@ -98,6 +98,7 @@ func (c *Client) Search(query string, maxResults int) ([]SearchResult, string) {
 // the report writer concrete facts instead of only headlines.
 func (c *Client) SearchWithContent(query string, maxResults int) ([]SearchResult, string) {
 	results, status := c.Search(query, maxResults)
+	results = append([]SearchResult(nil), results...)
 	for i := range results {
 		if i >= 3 || results[i].URL == "" || results[i].Text != "" {
 			continue
