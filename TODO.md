@@ -93,4 +93,17 @@ Plan to for todays 3.12.2026
     - tuning that no longer matters once prefill is fast: prompt 600 vs 2500 chars, max_tokens 96 vs 384; `stop: ["```"]` is worth ~0.1-0.2 s and slightly fewer bad fills
     - best FIM request: system "reply with only the code" + user `prefix[-2500:] + <CURSOR> + suffix[:1200]` + empty assistant prefill + `enable_thinking: false` + `max_tokens 96` + `stop ["```"]`
     - cost: ~60 s cold load and 23 GiB VRAM, so Qwen3.8 cannot coexist in this mode (its min_free_vram_mib 14000 gate correctly refuses)
+
+## Router and FIM ordering
+
+Plan lives in [fimTester/ROUTER_PLAN.md](../fimTester/ROUTER_PLAN.md).
+
+- [ ] reorder `/infill` by placement: fast mode Ornith, qwen4, drop; shared mode qwen4, Ornith as recovery, drop
+  - Ornith judge 5.03, qwen4 2.82 on the same 425 holes, so the better model should get the keystroke
+  - costs: buffer the Ornith leg so it can fail over, merge `prompt` into `input_prefix` (the 8031 proxy ignores it), two new log reasons
+- [ ] wire Qwen2.5-Coder-3B full FT on CPU as a candidate between Ornith and qwen4
+  - judge 5.00 at 440 holes, 4.33 s median on a 3060, so CPU timing still unknown
+  - useful because it keeps the 3060 free in shared mode
+- [ ] Ornith and qwen4 cannot share the 3060 (11.5 + 10.9 GB), so shared mode has no real Ornith fallback
+- [ ] re-run the 425-hole suite through `:8013/infill` after the reorder and compare against 5.03 and 2.82
     - so Qwen4 plays BOTH small-model roles: fast mode on the 3090 (best quality, 0.6 s FIM) and companion on the 3060 while Qwen3.8 holds the 3090 (slow 9 s FIM)
