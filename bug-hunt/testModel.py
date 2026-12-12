@@ -59,7 +59,7 @@ MODELS = [
         "id": "qwen4-35b-a3b",
         "name": "qwen4-35b-a3b (Local secondary)",
         "url": "http://localhost:8013/qwen4/v1/chat/completions",
-        "maxInputTokens": 262144,
+        "maxInputTokens": 524288,
         "maxOutputTokens": 64000,
     },
     {
@@ -68,13 +68,6 @@ MODELS = [
         "url": "http://localhost:8013/ds/v1/chat/completions",
         "maxInputTokens": 655360,
         "maxOutputTokens": 393216,
-    },
-    {
-        "id": "ornith-1.5-9b",
-        "name": "Ornith-1.5-9B FIM+chat (Local small)",
-        "url": "http://localhost:8013/small/v1/chat/completions",
-        "maxInputTokens": 262144,
-        "maxOutputTokens": 64000,
     },
     {
         "id": "tencent/hy4-flash",
