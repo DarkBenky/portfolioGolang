@@ -89,6 +89,7 @@ func Init(path string, legacy *sql.DB, maxPoints int) (*Store, error) {
 	store := &Store{db: conn, path: path, maxPoints: maxPoints, candleCache: map[string]candleCacheEntry{}}
 	if legacy != nil {
 		if err := store.migrate(legacy); err != nil {
+			conn.Close()
 			return nil, err
 		}
 	}

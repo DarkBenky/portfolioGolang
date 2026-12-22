@@ -31,7 +31,7 @@ func (s *Store) Compact(retention5mDays, retention1hDays int) error {
 		}
 	}
 	log.Printf("prices: compaction finished for %d tickers (%d failures)", len(tickers), failures)
-	if failures == len(tickers) {
+	if len(tickers) > 0 && failures == len(tickers) {
 		return fmt.Errorf("compaction failed for every ticker")
 	}
 	return nil
