@@ -4,16 +4,17 @@
 
 ![Bug hunt model comparison](bug-hunt/charts/results.png)
 
-Bug hunt audit scores over 31 qualifying runs (harness v5; 8 timed out, crashed or empty run(s) excluded):
+Bug hunt audit scores over 32 qualifying runs (harness v5; 8 timed out, crashed or empty run(s) excluded):
 
 | model | runs | F1 | precision | recall | following | cost | $/finding | tokens | minutes |
 | --- | --: | --: | --: | --: | --: | --: | --: | --: | --: |
-| `deepseek-v4.1-flash-proxy` | 2 | 0.619 | 0.548 | 0.720 | 1.00 | $1.9383 | $0.0718 | 116.3M | 46.8 |
-| `ornith-1.5-9b` | 10 | 0.136 | 0.747 | 0.076 | 1.00 | $0.0000 | $0.0000 | 5.9M | 23.7 |
-| `qwen3.8-flash-next-iq3_s` | 5 | 0.630 | 0.768 | 0.556 | 0.75 | $0.0015 | $0.0001 | 37.0M | 31.8 |
-| `qwen4-35b-a3b` | 11 | 0.535 | 0.820 | 0.406 | 0.91 | $0.0148 | $0.0006 | 25.9M | 37.4 |
-| `tencent/hy4-flash:floor` | 2 | 0.619 | 0.849 | 0.488 | 1.00 | $0.0711 | $0.0036 | 16.4M | 15.7 |
-| `z-ai/glm-5.3-flash:floor` | 1 | 0.469 | 0.652 | 0.366 | 1.00 | $0.5496 | $0.0366 | 11.5M | 33.6 |
+| `deepseek-v4.1-flash-proxy` | 2 | 0.606 | 0.548 | 0.686 | 1.00 | $1.9383 | $0.0718 | 116.3M | 46.8 |
+| `nemochonk-nano-95b-a7b` | 1 | 0.406 | 0.300 | 0.628 | 1.00 | $0.0075 | $0.0003 | 20.5M | 38.7 |
+| `ornith-1.5-9b` | 10 | 0.130 | 0.747 | 0.072 | 1.00 | $0.0000 | $0.0000 | 5.9M | 23.7 |
+| `qwen3.8-flash-next-iq3_s` | 5 | 0.619 | 0.776 | 0.535 | 0.75 | $0.0015 | $0.0001 | 37.0M | 31.8 |
+| `qwen4-35b-a3b` | 11 | 0.519 | 0.820 | 0.387 | 0.91 | $0.0148 | $0.0006 | 25.9M | 37.4 |
+| `tencent/hy4-flash:floor` | 2 | 0.600 | 0.849 | 0.465 | 1.00 | $0.0711 | $0.0036 | 16.4M | 15.7 |
+| `z-ai/glm-5.3-flash:floor` | 1 | 0.455 | 0.652 | 0.349 | 1.00 | $0.5496 | $0.0366 | 11.5M | 33.6 |
 
 <!-- bug-hunt-results:end -->
 
