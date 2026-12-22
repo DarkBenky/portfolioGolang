@@ -48,12 +48,19 @@ PREFLIGHT_TIMEOUT_S = 300
 OUTPUT_LIMIT = 40000
 
 MODELS = [
+    # {
+    #     "id": "qwen3.8-flash-next-iq3_s",
+    #     "name": "qwen3.8-flash-next-iq3_s (Local)",
+    #     "url": "http://localhost:8013/v1/chat/completions",
+    #     "maxInputTokens": 262144,
+    #     "maxOutputTokens": 64000,
+    # }, // retired
     {
-        "id": "qwen3.8-flash-next-iq3_s",
-        "name": "qwen3.8-flash-next-iq3_s (Local)",
-        "url": "http://localhost:8013/v1/chat/completions",
-        "maxInputTokens": 262144,
-        "maxOutputTokens": 64000,
+            "id": "nemochonk-nano-95b-a7b",
+            "name": "NemoChonk-Nano-95B-A7B (Local)",
+            "url": "http://localhost:8013/v1/chat/completions",
+            "maxInputTokens": 524288,
+            "maxOutputTokens": 64000
     },
     {
         "id": "qwen4-35b-a3b",
@@ -980,10 +987,11 @@ def rescore_run(connection, run_id, golden, tolerance):
         [(int(finding["matched"]), int(finding["category_ok"]), finding["match_kind"], stored[index][0])
          for index, finding in enumerate(reported)])
     connection.execute(
-        "UPDATE runs SET harness_version = ?, true_positives = ?, false_positives = ?,"
-        " false_negatives = ?, precision = ?, recall = ?, f1 = ?, category_hit = ?,"
-        " exact_matches = ?, near_matches = ?, category_mismatches = ? WHERE id = ?",
-        (HARNESS_VERSION, metrics["true_positives"], metrics["false_positives"],
+        "UPDATE runs SET harness_version = ?, golden_total = ?, true_positives = ?,"
+        " false_positives = ?, false_negatives = ?, precision = ?, recall = ?, f1 = ?,"
+        " category_hit = ?, exact_matches = ?, near_matches = ?,"
+        " category_mismatches = ? WHERE id = ?",
+        (HARNESS_VERSION, len(golden), metrics["true_positives"], metrics["false_positives"],
          metrics["false_negatives"], metrics["precision"], metrics["recall"], metrics["f1"],
          metrics["category_hit"],
          sum(1 for finding in reported if finding["match_kind"] == "exact"),
