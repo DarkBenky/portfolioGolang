@@ -63,6 +63,13 @@ MODELS = [
             "maxOutputTokens": 64000
     },
     {
+            "id": "nemochonk-nano-95b-a7b-proxy",
+            "name": "nemochonk-nano-95b-a7b (proxy)",
+            "url": "http://localhost:8013/mistral-nano/api/floor/v1/chat/completions",
+            "maxInputTokens": 1048576,
+            "maxOutputTokens": 262_000,
+    },
+    {
         "id": "qwen4-35b-a3b",
         "name": "qwen4-35b-a3b (Local secondary)",
         "url": "http://localhost:8013/qwen4/v1/chat/completions",
