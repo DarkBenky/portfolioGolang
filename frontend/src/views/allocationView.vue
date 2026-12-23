@@ -161,7 +161,7 @@ export default {
       this.error = ''
       try {
         const [allocation, holdings] = await Promise.all([
-          apiGet('/api/portfolio/allocation'),
+          apiGet(`/api/portfolio/allocation?currency=${this.currency}`),
           apiGet(`/api/portfolio/holdings?currency=${this.currency}`),
         ])
         this.allocation = allocation

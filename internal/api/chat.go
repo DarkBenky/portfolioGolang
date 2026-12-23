@@ -59,6 +59,11 @@ func (s *Server) chatHandler(c echo.Context) error {
 		return c.JSON(http.StatusInternalServerError, map[string]string{"error": "Failed to save message"})
 	}
 
+	assistantID, err := s.DB.CreatePendingAssistantMessage(conversation.ID)
+	if err != nil {
+		return c.JSON(http.StatusInternalServerError, map[string]string{"error": "Failed to create assistant message"})
+	}
+
 	response := c.Response()
 	response.Header().Set(echo.HeaderContentType, "text/event-stream")
 	response.Header().Set("Cache-Control", "no-cache")
@@ -66,7 +71,6 @@ func (s *Server) chatHandler(c echo.Context) error {
 	response.WriteHeader(http.StatusOK)
 	response.Flush()
 
-	assistantID, _ := s.DB.CreatePendingAssistantMessage(conversation.ID)
 	streamed := ""
 	lastSaved := 0
 	emit := func(event map[string]any) {

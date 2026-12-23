@@ -285,6 +285,7 @@ export default {
     const tradeChart = ref(null)
     const profileOn = ref(false)
     const profileLines = []
+    let chartRequest = 0
 
     const holdings = ref([])
     const pinnedSymbols = ref([])
@@ -417,6 +418,7 @@ export default {
 
     async function loadChart() {
       if (!activeTicker.value) return
+      const requestId = ++chartRequest
       chartLoading.value = true
       chartError.value = ''
       chartData.value = []
@@ -431,14 +433,15 @@ export default {
         )
         if (!res.ok) throw new Error(`HTTP ${res.status}`)
         const data = await res.json()
+        if (requestId !== chartRequest) return
         chartData.value = data || []
         if (chartData.value.length === 0) {
           chartError.value = 'No data available for this ticker.'
         }
       } catch (e) {
-        chartError.value = e.message || 'Failed to load chart data'
+        if (requestId === chartRequest) chartError.value = e.message || 'Failed to load chart data'
       } finally {
-        chartLoading.value = false
+        if (requestId === chartRequest) chartLoading.value = false
       }
     }
 

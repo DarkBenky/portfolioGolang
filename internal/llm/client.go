@@ -337,7 +337,7 @@ func (c *Client) checkBudget(userID string) error {
 	}
 	spend, err := c.db.LLMSpendToday(userID)
 	if err != nil {
-		return nil
+		return fmt.Errorf("llm: budget lookup: %w", err)
 	}
 	if spend >= c.dailyBudget {
 		log.Printf("llm: %s reached the daily budget (%.4f USD)", userID, spend)
@@ -414,6 +414,9 @@ func (c *Client) Embed(ctx context.Context, texts []string, dimensions int) ([][
 	if c.apiKey == "" {
 		return nil, fmt.Errorf("llm: OPENROUTER_API_KEY not configured")
 	}
+	if err := c.checkBudget("system"); err != nil {
+		return nil, err
+	}
 	vectors, err := c.embed(ctx, texts, dimensions)
 	if err != nil && dimensions > 0 {
 		// Not every embedding model accepts dimensions; retry at the model default
@@ -453,6 +456,9 @@ func (c *Client) embed(ctx context.Context, texts []string, dimensions int) ([][
 		Data []struct {
 			Embedding []float32 `json:"embedding"`
 		} `json:"data"`
+		Usage struct {
+			PromptTokens int `json:"prompt_tokens"`
+		} `json:"usage"`
 	}
 	if err := json.Unmarshal(raw, &parsed); err != nil {
 		return nil, err
@@ -461,6 +467,11 @@ func (c *Client) embed(ctx context.Context, texts []string, dimensions int) ([][
 	for _, item := range parsed.Data {
 		embeddings = append(embeddings, item.Embedding)
 	}
+	c.record("system", KindEmbedding, &Completion{
+		Model:        c.embedModel,
+		PromptTokens: parsed.Usage.PromptTokens,
+		CostUSD:      c.cost(parsed.Usage.PromptTokens, 0, 0, c.embedModel),
+	})
 	return embeddings, nil
 }
 

@@ -204,6 +204,7 @@ export default {
   },
   beforeUnmount() {
     clearTimeout(this.embedTimer)
+    clearTimeout(this.searchTimer)
   },
   methods: {
     async reload() {

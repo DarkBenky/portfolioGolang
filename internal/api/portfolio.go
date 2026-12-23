@@ -222,7 +222,7 @@ func (s *Server) getPortfolioValue(c echo.Context) error {
 			currencies[holding.Ticker] = holding.Currency
 		}
 		quantities[holding.Ticker] += holding.Quantity
-		costs[holding.Ticker] = holding.PurchasePrice
+		costs[holding.Ticker] += holding.PurchasePrice * holding.Quantity
 	}
 	latest, err := s.Prices.LatestCloses(tickers)
 	if err != nil {
@@ -230,11 +230,11 @@ func (s *Server) getPortfolioValue(c echo.Context) error {
 	}
 	total := 0.0
 	for ticker, quantity := range quantities {
-		price, ok := latest[ticker]
-		if !ok {
-			price = costs[ticker]
+		value := costs[ticker]
+		if price, ok := latest[ticker]; ok {
+			value = price * quantity
 		}
-		total += s.toCurrency(price*quantity, currencies[ticker], target)
+		total += s.toCurrency(value, currencies[ticker], target)
 	}
 	return c.JSON(http.StatusOK, map[string]float64{"total_value": total})
 }
@@ -544,6 +544,7 @@ func (s *Server) getPortfolioDailySentiment(c echo.Context) error {
 }
 
 func (s *Server) getPortfolioAllocation(c echo.Context) error {
+	target := c.QueryParam("currency")
 	holdings, err := s.DB.GetHoldingsByUser(s.userID(c))
 	if err != nil {
 		return c.String(http.StatusInternalServerError, "Error retrieving holdings")
@@ -564,7 +565,7 @@ func (s *Server) getPortfolioAllocation(c echo.Context) error {
 		if value, ok := latest[holding.Ticker]; ok {
 			price = value
 		}
-		values[holding.IDHolding] = price * holding.Quantity
+		values[holding.IDHolding] = s.toCurrency(price*holding.Quantity, holding.Currency, target)
 		totalValue += values[holding.IDHolding]
 	}
 

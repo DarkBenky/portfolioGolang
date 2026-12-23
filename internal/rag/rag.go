@@ -105,7 +105,7 @@ func (x *Indexer) Reindex(ctx context.Context) error {
 	var toEmbed []pending
 	for _, item := range items {
 		for _, chunk := range chunkText(item.content, 700, 80) {
-			hash := store.HashString(chunk)
+			hash := store.HashString(item.userID, chunk)
 			if existing[hash] {
 				continue
 			}
@@ -183,8 +183,9 @@ func (x *Indexer) signature() (string, error) {
 	}
 	cutoff := strconv.FormatInt(time.Now().AddDate(0, 0, -90).Unix(), 10)
 	appendPart(`SELECT COUNT(*), COALESCE(MAX(published_at),'') FROM news WHERE published_at >= ?`, cutoff)
-	appendPart(`SELECT COUNT(*), COALESCE(MAX(date),'') FROM daily_sentiment`)
-	appendPart(`SELECT COUNT(*), COALESCE(MAX(date),'') FROM running_summary`)
+	appendPart(`SELECT COUNT(*), COALESCE(MAX(date),'') || ':' || COALESCE(SUM(LENGTH(summary)),0) FROM daily_sentiment`)
+	appendPart(`SELECT COUNT(*), COALESCE(MAX(date),'') || ':' || COALESCE(SUM(LENGTH(summary)),0) FROM portfolio_daily_sentiment`)
+	appendPart(`SELECT COUNT(*), COALESCE(MAX(date),'') || ':' || COALESCE(SUM(LENGTH(summary)),0) FROM running_summary`)
 	appendPart(`SELECT COUNT(*), COALESCE(MAX(ticker),'') FROM asset_details`)
 	appendPart(`SELECT COUNT(*), COALESCE(MAX(created_at),0) FROM web_searches`)
 	appendPart(`SELECT COUNT(*), COALESCE(MAX(updated_at),0) FROM situation_reports WHERE status = 'completed'`)
@@ -301,14 +302,15 @@ func chunkText(text string, size int, overlap int) []string {
 	if text == "" {
 		return nil
 	}
-	if len(text) <= size {
+	runes := []rune(text)
+	if len(runes) <= size {
 		return []string{text}
 	}
 	var chunks []string
-	for start := 0; start < len(text); {
-		end := min(start+size, len(text))
-		chunks = append(chunks, strings.TrimSpace(text[start:end]))
-		if end == len(text) {
+	for start := 0; start < len(runes); {
+		end := min(start+size, len(runes))
+		chunks = append(chunks, strings.TrimSpace(string(runes[start:end])))
+		if end == len(runes) {
 			break
 		}
 		start = end - overlap

@@ -362,12 +362,7 @@ func (m *Manager) RefreshETF(holding store.Holding) error {
 	if composition.ISIN != "" && composition.ISIN != "N/A" && composition.ISIN != holding.ISIN {
 		_ = m.DB.UpdateHoldingISIN(holding.IDHolding, composition.ISIN)
 	}
-	if err := m.DB.DeleteAssetsForHolding(holding.IDHolding); err != nil {
-		return err
-	}
-	if err := m.DB.DeleteBreakdownForHolding(holding.IDHolding); err != nil {
-		return err
-	}
+	assets := make([]store.Asset, 0, len(composition.Holdings))
 	for _, item := range composition.Holdings {
 		ticker := item.Ticker
 		if ticker == "" && item.ISIN != "" {
@@ -375,24 +370,20 @@ func (m *Manager) RefreshETF(holding store.Holding) error {
 				ticker = resolved
 			}
 		}
-		if err := m.DB.AddAsset(store.Asset{
+		assets = append(assets, store.Asset{
 			IDAsset: store.NewID(), Name: item.Name, Ticker: ticker, ISIN: item.ISIN,
 			Exchange: item.Exchange, Sector: item.Sector, Region: item.Region, IDHolding: holding.IDHolding,
-		}); err != nil {
-			return err
-		}
+		})
 	}
+	sectors := make([]store.Sector, 0, len(composition.Sectors))
 	for name, percentage := range composition.Sectors {
-		if err := m.DB.AddSector(store.Sector{Name: name, Percentage: percentage, IDHolding: holding.IDHolding}); err != nil {
-			return err
-		}
+		sectors = append(sectors, store.Sector{Name: name, Percentage: percentage, IDHolding: holding.IDHolding})
 	}
+	regions := make([]store.Region, 0, len(composition.Regions))
 	for name, percentage := range composition.Regions {
-		if err := m.DB.AddRegion(store.Region{Name: name, Percentage: percentage, IDHolding: holding.IDHolding}); err != nil {
-			return err
-		}
+		regions = append(regions, store.Region{Name: name, Percentage: percentage, IDHolding: holding.IDHolding})
 	}
-	return nil
+	return m.DB.ReplaceComposition(holding.IDHolding, assets, sectors, regions)
 }
 
 func (m *Manager) UpdateAllSentiments() {

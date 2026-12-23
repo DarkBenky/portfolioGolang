@@ -267,6 +267,7 @@ const messagesArea = ref(null)
 const chatModel = ref('')
 let lastSentMessage = ''
 let pollTimer = null
+let streamAbort = null
 
 const activeTitle = computed(() => conversations.value.find((c) => c.id === activeConversationId.value)?.title || '')
 
@@ -447,10 +448,13 @@ async function sendMessage() {
   messages.value.push({ id: 'user-' + Date.now(), role: 'user', content: text })
   scrollToBottom()
 
+  if (streamAbort) streamAbort.abort()
+  streamAbort = new AbortController()
   try {
     const res = await apiFetch('/api/chat', {
       method: 'POST',
       body: JSON.stringify({ conversation_id: activeConversationId.value, message: text }),
+      signal: streamAbort.signal,
     })
     if (!res.ok) {
       let errMsg = 'Request failed'
@@ -505,10 +509,15 @@ async function sendMessage() {
     }
     loadConversations()
   } catch (e) {
+    if (e?.name === 'AbortError') {
+      messages.value.pop()
+      return
+    }
     console.error('Chat error', e)
     error.value = 'Failed to reach the model. Check that the backend is running.'
     messages.value.pop()
   } finally {
+    streamAbort = null
     streaming.value = false
     streamContent.value = ''
     streamReasoning.value = ''
@@ -530,6 +539,11 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   window.removeEventListener('resize', onResize)
+  if (pollTimer) {
+    clearTimeout(pollTimer)
+    pollTimer = null
+  }
+  if (streamAbort) streamAbort.abort()
 })
 </script>
 

@@ -92,6 +92,7 @@ const (
 	KindChat             Kind = "chat"
 	KindClassify         Kind = "classify"
 	KindExpenseReport    Kind = "expense_report"
+	KindEmbedding        Kind = "embedding"
 )
 
 func (k Kind) maxTokens() int {

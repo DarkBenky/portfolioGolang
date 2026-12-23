@@ -50,7 +50,7 @@ func (c *Client) Search(query string, maxResults int) ([]SearchResult, string) {
 	if query == "" {
 		return nil, "empty query"
 	}
-	key := strings.ToLower(query)
+	key := fmt.Sprintf("%d:%s", maxResults, strings.ToLower(query))
 
 	webCache.mu.Lock()
 	if entry, ok := webCache.entries[key]; ok && time.Now().Before(entry.expires) {

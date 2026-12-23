@@ -2,6 +2,7 @@ package market
 
 import (
 	"fmt"
+	"io"
 	"net/url"
 	"strings"
 
@@ -103,7 +104,10 @@ func (c *Client) getTextHTML(target string) (string, error) {
 			total += n
 		}
 		if readErr != nil {
-			break
+			if readErr == io.EOF {
+				break
+			}
+			return "", readErr
 		}
 	}
 	return buffer.String(), nil

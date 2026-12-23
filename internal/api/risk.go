@@ -158,22 +158,27 @@ func (s *Server) benchmarkRisk(benchmark string, timestamps []int64, portfolioRe
 	for _, candle := range series {
 		byDay[candle.Timestamp] = candle.Close
 	}
-	var benchValues []float64
-	for _, day := range timestamps {
-		if closePrice, ok := byDay[day]; ok && closePrice > 0 {
-			benchValues = append(benchValues, closePrice)
+	// Pair each return with the matching benchmark day so a missing benchmark
+	// session cannot shift every following return.
+	var alignedPortfolio, alignedBenchmark []float64
+	for i := 1; i < len(timestamps) && i-1 < len(portfolioReturns); i++ {
+		previous, okPrevious := byDay[timestamps[i-1]]
+		current, ok := byDay[timestamps[i]]
+		if !okPrevious || !ok || previous <= 0 {
+			continue
 		}
+		alignedPortfolio = append(alignedPortfolio, portfolioReturns[i-1])
+		alignedBenchmark = append(alignedBenchmark, (current-previous)/previous)
 	}
-	if len(benchValues) < 3 {
+	if len(alignedBenchmark) < 3 {
 		return 0, 0, 0, 0
 	}
-	benchReturns := analytics.DailyReturns(benchValues)
-	// Trim to the common tail so both return series cover the same window.
-	portfolioReturns = portfolioReturns[len(portfolioReturns)-min(len(portfolioReturns), len(benchReturns)):]
-	benchReturns = benchReturns[len(benchReturns)-min(len(portfolioReturns), len(benchReturns)):]
-	alpha, beta := analytics.AlphaBeta(portfolioReturns, benchReturns)
-	benchmarkReturn := (benchValues[len(benchValues)-1]/benchValues[0] - 1) * 100
-	return beta, alpha, analytics.Correlation(portfolioReturns, benchReturns) * 100, benchmarkReturn
+	alpha, beta := analytics.AlphaBeta(alignedPortfolio, alignedBenchmark)
+	growth := 1.0
+	for _, value := range alignedBenchmark {
+		growth *= 1 + value
+	}
+	return beta, alpha, analytics.Correlation(alignedPortfolio, alignedBenchmark) * 100, (growth - 1) * 100
 }
 
 // exposureRows reports how much each position drives the period return.

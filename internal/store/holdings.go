@@ -148,6 +148,46 @@ func (d *DB) DeleteBreakdownForHolding(holdingID string) error {
 	return err
 }
 
+// ReplaceComposition swaps an ETF's assets, sectors and regions in one transaction so
+// a failure cannot leave the holding with a partial composition.
+func (d *DB) ReplaceComposition(holdingID string, assets []Asset, sectors []Sector, regions []Region) error {
+	tx, err := d.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, query := range []string{
+		`DELETE FROM assets WHERE id_holding = ?`,
+		`DELETE FROM sectors WHERE id_holding = ?`,
+		`DELETE FROM regions WHERE id_holding = ?`,
+	} {
+		if _, err := tx.Exec(query, holdingID); err != nil {
+			return err
+		}
+	}
+	for _, asset := range assets {
+		if _, err := tx.Exec(`INSERT INTO assets (id_asset, name, ticker, isin, exchange, sector, region, id_holding, currency)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			asset.IDAsset, asset.Name, asset.Ticker, asset.ISIN, asset.Exchange, asset.Sector,
+			asset.Region, asset.IDHolding, asset.Currency); err != nil {
+			return err
+		}
+	}
+	for _, sector := range sectors {
+		if _, err := tx.Exec(`INSERT INTO sectors (name, percentage, id_holding) VALUES (?, ?, ?)`,
+			sector.Name, sector.Percentage, sector.IDHolding); err != nil {
+			return err
+		}
+	}
+	for _, region := range regions {
+		if _, err := tx.Exec(`INSERT INTO regions (name, percentage, id_holding) VALUES (?, ?, ?)`,
+			region.Name, region.Percentage, region.IDHolding); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
 func (d *DB) GetAssetsByTicker(ticker string) ([]Asset, error) {
 	rows, err := d.Query(`SELECT id_asset, name, ticker, COALESCE(isin,''), COALESCE(exchange,''),
 		COALESCE(sector,''), COALESCE(region,''), id_holding, COALESCE(currency,'') FROM assets WHERE ticker = ?`, ticker)

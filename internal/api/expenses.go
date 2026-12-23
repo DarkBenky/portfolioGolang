@@ -256,7 +256,7 @@ func (s *Server) deleteBankTransaction(c echo.Context) error {
 
 type camtDocument struct {
 	Statements struct {
-		Statement struct {
+		Statement []struct {
 			Entries []camtEntry `xml:"Ntry"`
 		} `xml:"Stmt"`
 	} `xml:"BkToCstmrStmt"`
@@ -270,29 +270,69 @@ type camtEntry struct {
 	BookDate  camtDate   `xml:"BookgDt"`
 	ValueDate camtDate   `xml:"ValDt"`
 	Details   struct {
-		Transaction struct {
-			Reference string `xml:"Refs>AcctSvcrRef"`
-			Parties   struct {
-				DebtorAccount struct {
-					IBAN string `xml:"Id>IBAN"`
-					Name string `xml:"Nm"`
-				} `xml:"DbtrAcct"`
-				CreditorAccount struct {
-					IBAN string `xml:"Id>IBAN"`
-					Name string `xml:"Nm"`
-				} `xml:"CdtrAcct"`
-				Debtor struct {
-					Name string `xml:"Nm"`
-				} `xml:"Dbtr"`
-				Creditor struct {
-					Name string `xml:"Nm"`
-				} `xml:"Cdtr"`
-			} `xml:"RltdPties"`
-			Remittance struct {
-				Text string `xml:"Ustrd"`
-			} `xml:"RmtInf"`
-		} `xml:"TxDtls"`
+		Transactions []camtTransaction `xml:"TxDtls"`
 	} `xml:"NtryDtls"`
+}
+
+type camtTransaction struct {
+	Reference string `xml:"Refs>AcctSvcrRef"`
+	Parties   struct {
+		DebtorAccount struct {
+			IBAN string `xml:"Id>IBAN"`
+			Name string `xml:"Nm"`
+		} `xml:"DbtrAcct"`
+		CreditorAccount struct {
+			IBAN string `xml:"Id>IBAN"`
+			Name string `xml:"Nm"`
+		} `xml:"CdtrAcct"`
+		Debtor struct {
+			Name string `xml:"Nm"`
+		} `xml:"Dbtr"`
+		Creditor struct {
+			Name string `xml:"Nm"`
+		} `xml:"Cdtr"`
+	} `xml:"RltdPties"`
+	Remittance struct {
+		Text string `xml:"Ustrd"`
+	} `xml:"RmtInf"`
+}
+
+func (e camtEntry) remittanceText() string {
+	var parts []string
+	for _, detail := range e.Details.Transactions {
+		if text := strings.TrimSpace(detail.Remittance.Text); text != "" {
+			parts = append(parts, text)
+		}
+	}
+	return strings.Join(parts, " | ")
+}
+
+func (e camtEntry) reference() string {
+	for _, detail := range e.Details.Transactions {
+		if detail.Reference != "" {
+			return detail.Reference
+		}
+	}
+	return ""
+}
+
+func (e camtEntry) counterparty(incoming bool) (string, string) {
+	for _, detail := range e.Details.Transactions {
+		name, iban := detail.Parties.CreditorAccount.Name, detail.Parties.CreditorAccount.IBAN
+		if name == "" {
+			name = detail.Parties.Creditor.Name
+		}
+		if incoming {
+			name, iban = detail.Parties.DebtorAccount.Name, detail.Parties.DebtorAccount.IBAN
+			if name == "" {
+				name = detail.Parties.Debtor.Name
+			}
+		}
+		if name != "" || iban != "" {
+			return name, iban
+		}
+	}
+	return "", ""
 }
 
 type camtAmount struct {
@@ -339,21 +379,13 @@ func (s *Server) importBankXML(c echo.Context) error {
 	imported, skipped := 0, 0
 	var uncategorized []bills.BankTransaction
 
-	for _, entry := range document.Statements.Statement.Entries {
-		description := entry.Details.Transaction.Remittance.Text
-		parties := entry.Details.Transaction.Parties
-		counterpartyName := parties.CreditorAccount.Name
-		if counterpartyName == "" {
-			counterpartyName = parties.Creditor.Name
-		}
-		counterpartyIBAN := parties.CreditorAccount.IBAN
-		if entry.Direction == "CRDT" {
-			counterpartyName = parties.DebtorAccount.Name
-			if counterpartyName == "" {
-				counterpartyName = parties.Debtor.Name
-			}
-			counterpartyIBAN = parties.DebtorAccount.IBAN
-		}
+	var entries []camtEntry
+	for _, statement := range document.Statements.Statement {
+		entries = append(entries, statement.Entries...)
+	}
+	for _, entry := range entries {
+		description := entry.remittanceText()
+		counterpartyName, counterpartyIBAN := entry.counterparty(entry.Direction == "CRDT")
 		if description == "" && counterpartyName != "" {
 			description = counterpartyName
 		} else if description != "" && counterpartyName != "" {
@@ -376,7 +408,7 @@ func (s *Server) importBankXML(c echo.Context) error {
 		}
 
 		transaction := bills.BankTransaction{
-			NtryRef: entry.Reference, AcctSvcrRef: entry.Details.Transaction.Reference,
+			NtryRef: entry.Reference, AcctSvcrRef: entry.reference(),
 			Amount: entry.Amount.Value, Currency: entry.Amount.Currency, Direction: entry.Direction,
 			Status: entry.Status, BookingDate: entry.BookDate.Date, ValueDate: entry.ValueDate.Date,
 			Description: description, Category: category, IsSavingsRoundup: isRoundup, UserID: userID,

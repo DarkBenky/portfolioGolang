@@ -197,7 +197,8 @@ func (s *Store) upsertChunk(bars []Bar) error {
 			args = append(args, b.Ticker, b.Date, b.Open, b.Close, b.High, b.Low, b.Volume)
 		}
 		query := `INSERT INTO prices (ticker, date, open, close, high, low, volume) VALUES ` +
-			placeholders + ` ON CONFLICT (ticker, date) DO NOTHING`
+			placeholders + ` ON CONFLICT (ticker, date) DO UPDATE SET open = excluded.open,
+			close = excluded.close, high = excluded.high, low = excluded.low, volume = excluded.volume`
 		if _, err := tx.Exec(query, args...); err != nil {
 			tx.Rollback()
 			return fmt.Errorf("prices: upsert rows %d-%d: %w", start, end, err)
